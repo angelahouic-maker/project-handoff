@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#171f2e">
+<title>專案管理平台｜精密機電組🧑🏻‍💻</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="./favicon.ico?v=2">
+<script type="module" src="app.mjs"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="#inbox"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span><strong>專案管理平台</strong><small>精密機電組🧑🏻‍💻</small></span></a>
+    <nav aria-label="主要導覽" id="navigation"></nav>
+    <div class="side-foot"><span class="live-dot"></span> <span id="mode-label">示範工作區</span></div>
+  </aside>
+  <div class="workspace">
+    <header class="top"><span class="crumb" id="crumb"></span><div class="top-actions"><div id="role-controls"></div><a class="bell" href="#notifications" aria-label="站內通知" id="bell"></a></div></header>
+    <main id="main"></main>
+  </div>
+</div>
+<dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-content"></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

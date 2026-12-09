@@ -1,0 +1,8 @@
+Tesseract.js and Tesseract.js Core 7.0.0, Apache License 2.0.
+Source packages: https://www.npmjs.com/package/tesseract.js/v/7.0.0
+                 https://www.npmjs.com/package/tesseract.js-core/v/7.0.0
+
+Traditional Chinese and English Tesseract LSTM trained data, Apache License 2.0.
+Source packages: https://www.npmjs.com/package/@tesseract.js-data/chi_tra/v/1.0.0
+                 https://www.npmjs.com/package/@tesseract.js-data/eng/v/1.0.0
+The Apache 2.0 terms are included in Tesseract-js-LICENSE.txt.

@@ -1,0 +1,1233 @@
+import {membersPageAllowed,memberEditable,createDemoTeam,saveDemoMember} from "./membership.mjs";
+import {addDays,yearMonthShift,renderSchedule,overlaps,categories} from "./calendar.mjs";
+import {accessLabels,teamLabels,organizationWide,seniorManager,canManageTeam,canManageGroups,displayAccess,canPlan,seesOverview,isAdmin,roster,demoWorkspace,scopeDemo,mergeDemo} from "./team.mjs";
+import {cloudEnabled,connectCloud,rpc,saveMedia,fetchMedia} from "./cloud.mjs";
+import {mediaTypes,putLocalMedia,getLocalMedia,deleteLocalMedia,exportLog} from "./worklogs.mjs";
+import {readScreenshot} from "./screenshot-outline.mjs";
+import {parseOutline,startOutline,exampleOutline} from "./outline.mjs";
+import {roles,labels,sample,status,actions,change,eventLabels,evidenceUrl,upgrade,dateKey,managerOverview,manage,decisionOutcomes} from "./model.mjs";
+
+const paths = {
+  calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/>',
+  gantt:'<path d="M3 5h13M7 10h14m-17 5h8m3 5h6"/>',
+  members:'<circle cx="12" cy="8" r="3"/><path d="M5 20v-2a7 7 0 0 1 14 0v2"/>',
+  outline:'<rect x="9" y="2" width="6" height="5" rx="1"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/><path d="M12 7v5m-7 5v-5h14v5"/>',
+  manager:'<path d="M3 20h18M5 16v-4h3v4m3 0V8h3v8m3 0V4h3v12"/>',
+  inbox:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  project:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+  log:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 9h6m-6 4h6m-6 4h4"/>',
+  bell:'<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>', check:'<path d="m5 12 4 4L19 6"/>',
+  alert:'<path d="M12 4 2.7 20h18.6L12 4Zm0 6v4m0 3h.01"/>',
+  close:'<path d="m6 6 12 12M18 6 6 18"/>', download:'<path d="M12 3v12m-4-4 4 4 4-4M5 17v4h14v-4"/>'
+};
+const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
+const esc = value => String(value ?? "").replace(/[&<>"']/g, character => ({
+  "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+}[character]));
+const key = "handoff-integrated-v1";
+const uid = () => crypto.randomUUID();
+const $ = selector => document.querySelector(selector);
+const noState = () => ({teams:[],members:{},projects:[],tasks:[],workLogs:[],events:[],notices:[],decisions:[]});
+let state = noState();
+let localState;
+let cloud;
+let role = cloudEnabled ? "" : "lead";
+let authMessage = cloudEnabled ? "正在檢查登入狀態。" : "";
+let signedIn = false;
+let writing = false;
+const versions=new Map();
+if (!cloudEnabled) {
+  let stored;
+  try {stored=JSON.parse(localStorage.getItem(key));} catch {}
+  localState=demoWorkspace(upgrade(stored ?? sample()),dateKey());
+  state=scopeDemo(localState,role);
+}
+let projectId = state.projects[0]?.id ?? "";
+let scheduleMonth = dateKey().slice(0,7);
+let scheduleFilter = {project:"",owner:"",urgent:false};
+let logFilter = {project:"",date:"",author:""};
+const memberName = id => esc(state.members[id]?.name ?? roles[id] ?? "未指派");
+const plan = (id=projectId) => canPlan(state,role,id);
+const projectTeam = id => state.projects.find(p=>p.id===id)?.team;
+const taskTeam = task => projectTeam(task?.project);
+const assignable = id => roster(state,projectTeam(id));
+const writeTeams = () => {
+  const member=state.members[role];
+  if (!member?.active) return [];
+  return state.teams.filter(team=>organizationWide(member) || member.teams?.[team.id]==="lead");
+};
+let refreshGeneration=0;
+
+async function refreshCloud() {
+  const generation=++refreshGeneration;
+  const data=await rpc("handoff_read");
+  if (generation!==refreshGeneration) return;
+  const next=noState();
+  role=data.actor;
+  next.members=data.members;
+  next.teams=data.teams;
+  versions.clear();
+  for (const snapshot of data.snapshots) {
+    versions.set(snapshot.team,snapshot.version);
+    for (const key of Object.keys(snapshot.data)) {
+      if (Array.isArray(next[key])) next[key].push(...snapshot.data[key]);
+    }
+  }
+  for (const [id,member] of Object.entries(next.members)) roles[id]=member.name;
+  state=next;
+  authMessage=data.access ? "" : "已登入。請管理員開通此帳號並設定小組。";
+  if (!projectById(projectId)) projectId=state.projects[0]?.id ?? "";
+}
+
+async function loadAccount() {
+  try {
+    cloud ??= await connectCloud();
+    const {data,error}=await cloud.auth.getSession();
+    if (error) throw error;
+    signedIn=Boolean(data.session);
+    if (signedIn) await refreshCloud();
+    else {
+      refreshGeneration++;
+      role="";state=noState();versions.clear();
+      authMessage="請使用 Google 帳號登入。";
+    }
+  } catch(error) {authMessage=error.message;state=noState();role="";}
+  render();
+}
+
+async function cloudWrite(team,command,payload,expected=versions.get(team)) {
+  if (writing) throw new Error("上一筆操作仍在儲存。");
+  writing=true;
+  try {
+    try {
+      if (command==="project-details") await rpc("handoff_update_project",{team_id:team,expected,payload});
+      else await rpc("handoff_write",{team_id:team,expected,command,payload});
+    }
+    catch(error) {
+      if (error.message.startsWith("資料已被其他人更新")) await refreshCloud();
+      throw error;
+    }
+    try {await refreshCloud();}
+    catch {
+      versions.delete(team);
+      flash("資料已儲存。請重新整理以載入最新版本。");
+    }
+  } finally {writing=false;}
+}
+
+async function commit(next,{team,command,payload,expected}) {
+  if (cloudEnabled) await cloudWrite(team,command,payload,expected);
+  else save(next);
+}
+const outlineKey = "handoff-outline-drafts-v1";
+let outlineDrafts = {};
+try {
+  const savedOutline = JSON.parse(sessionStorage.getItem(outlineKey));
+  if (savedOutline?.drafts) outlineDrafts = savedOutline.drafts;
+  if (location.hash === "#outline" && state.projects.some(project => project.id === savedOutline?.project)) {
+    projectId = savedOutline.project;
+  }
+} catch {}
+const outlineDraft = () => outlineDrafts[projectId] ??= {source:"",parsed:"",preview:false,entries:[]};
+const screenshots = new Map();
+const screenshotOf = id => screenshots.get(id);
+const screenshotInputs = ["image/png","image/jpeg","image/webp"];
+
+function chooseScreenshot(file) {
+  if (!file) return;
+  const current = screenshotOf(projectId);
+  if (current?.running) return;
+  if (!screenshotInputs.includes(file.type) && !(!file.type && /\.(png|jpe?g|webp)$/i.test(file.name))) {
+    outlineError(new Error("請選擇 PNG、JPEG 或 WebP 截圖。"));
+    return;
+  }
+  if (file.size > 12*1024*1024) {
+    outlineError(new Error("截圖需小於或等於 12 MB。請縮小檔案或改用分段截圖。"));
+    return;
+  }
+  if (current?.url) URL.revokeObjectURL(current.url);
+  screenshots.set(projectId,{url:URL.createObjectURL(file),name:file.name});
+  render();
+}
+
+async function recognizeScreenshot() {
+  const id = projectId;
+  const imageData = screenshotOf(id);
+  if (!imageData || imageData.running || !plan()) return;
+  const draft = outlineDraft();
+  const active = () => projectId === id && page() === "outline" && !draft.preview && draft.mode === "image";
+  const progress = text => {
+    imageData.progress = text;
+    if (active()) $("#screenshot-progress").textContent = text;
+  };
+  imageData.running = true;
+  imageData.error = "";
+  progress("正在準備辨識");
+  render();
+  try {
+    const image = new Image();
+    image.src = imageData.url;
+    try { await image.decode(); }
+    catch { throw new Error("無法開啟這張圖片。請換一張 PNG、JPEG 或 WebP 截圖。"); }
+    const result = await readScreenshot(image,{omitLast:draft.omitLast === true,onProgress:progress});
+    draft.source = result.outline;
+    imageData.result = result;
+    rememberOutline();
+  } catch(error) {
+    imageData.error = error.message || "無法辨識截圖，請重試。";
+  } finally {
+    imageData.running = false;
+    imageData.progress = "";
+    if (active()) render();
+  }
+}
+
+function rememberOutline() {
+  try { sessionStorage.setItem(outlineKey,JSON.stringify({drafts:outlineDrafts,project:projectId})); }
+  catch {}
+}
+let metric = "";
+let modalTaskId = null;
+let toastTimer;
+const dialog = $("#dialog");
+const actionText = {submit:"交付成果",block:"需要協助",approve:"核可成果",revise:"退回修改",resolve:"解除卡關"};
+const pages = {manager:"主管總覽",inbox:"待處理",project:"專案流程",outline:"從心智圖建立工作",calendar:"團隊行事曆",gantt:"甘特圖",worklogs:"工作紀錄簿",members:"成員與小組",log:"交付紀錄",notifications:"站內通知"};
+const timestamp = new Intl.DateTimeFormat("zh-TW",{timeZone:"Asia/Taipei",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+const formatTime = value => timestamp.format(value);
+const taskById = id => state.tasks.find(task => task.id === id);
+const projectById = id => state.projects.find(project => project.id === id);
+function canCreateTeam() {
+  return canManageGroups(state.members[role]);
+}
+
+function canEditProject(id) {
+  const member = state.members[role];
+  const project = projectById(id);
+  if (!member?.active || !project) return false;
+  return organizationWide(member) ||
+    Object.hasOwn(member.teams ?? {}, project.team);
+}
+
+function page() {
+  const name = location.hash.slice(1);
+  if (!Object.hasOwn(pages,name) || (name==="manager"&&!seesOverview(state,role)) ||
+      (name==="outline"&&(!projectId||!plan())) || (name==="members"&&!membersPageAllowed(state.members[role]))) return "inbox";
+  return name;
+}
+
+function flash(text) {
+  $("#toast").textContent = text;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("#toast").textContent = "",4500);
+}
+
+function save(next) {
+  const merged=mergeDemo(localState,state,next);
+  localStorage.setItem(key,JSON.stringify(merged));
+  localState=merged;
+  state=scopeDemo(merged,role);
+}
+
+function badge(task) {
+  const current = status(task,state.tasks);
+  return `<span class="pill ${current}">${labels[current]}</span>`;
+}
+function button(label, command, extra = "", primary = false) {
+  return `<button type="button" class="button ${primary ? "primary" : ""}" data-command="${command}" ${extra}>${label}</button>`;
+}
+function card(task) {
+  const project = projectById(task.project);
+  const current = status(task,state.tasks);
+  const subject = current === "blocked" ? task.problem : current === "revision" ? task.revision : task.deliverable;
+  const controls = actions(task,state,role).map((action,index) => button(actionText[action],"action",`data-id="${task.id}" data-action="${action}"`,index === 0)).join("");
+  return `<article class="card"><div class="card-top"><span class="card-icon">${icon(current === "blocked" ? "alert" : "log")}</span><div><small>${esc(project.title)}${task.outlinePath?.length > 1 ? " · "+esc(task.outlinePath.at(-1)) : ""} · ${memberName(task.owner)}</small><h3>${esc(task.title)}</h3></div>${badge(task)}</div>
+  <p>${esc(subject)}</p><div class="card-actions">${controls}${button("查看詳情","detail",`data-id="${task.id}"`)}</div></article>`;
+}
+
+function taskSection(title,tasks) {
+  return `<section class="panel"><div class="section-head"><h2>${title}</h2><span class="pill">${tasks.length} 項</span></div>${tasks.length ? tasks.map(card).join("") : '<p class="empty">目前沒有需要處理的工作。</p>'}</section>`;
+}
+
+function timeline(project,brief = false) {
+  const tasks = state.tasks.filter(task => task.project === project.id);
+  const done = tasks.filter(task => task.phase === "done").length;
+  return `<section class="panel"><div class="section-head"><h2>${brief ? esc(project.title) : "工作順序"}</h2><span class="pill">${done} / ${tasks.length} 已確認</span></div>
+  ${brief ? `<p class="muted">${esc(project.goal)}</p>` : ""}
+  <ol class="steps">${tasks.map((task,index) => `<li><span class="step-index">${index+1}</span><button type="button" data-command="detail" data-id="${task.id}">${esc(task.title)}<small>${status(task,state.tasks)==="waiting" ? "等待「"+esc(taskById(task.after)?.title)+"」" : memberName(task.owner)}</small></button>${badge(task)}</li>`).join("")}</ol>
+  ${tasks.length ? "" : '<p class="empty">新增第一項工作來安排交付。</p>'}
+  ${brief ? `<button type="button" class="text-button" data-command="project" data-id="${project.id}">查看完整流程</button>` : ""}</section>`;
+}
+
+const sorted = records => [...records].sort((left,right) => right.at-left.at);
+
+function eventRow(event) {
+  const task = taskById(event.task);
+  return `<article class="event"><strong>${esc(task.title)}</strong> <span class="pill">${eventLabels[event.type]}</span><p>${esc(event.detail)}</p><small>${memberName(event.actor)} · ${formatTime(event.at)}</small></article>`;
+}
+
+function inbox() {
+  const own = state.tasks.filter(task => (task.owner === role || task.collaborators?.includes(role)) && ["ready","revision"].includes(status(task,state.tasks)));
+  const review = state.tasks.filter(task => task.reviewer === role && task.phase === "review");
+  const blocked = state.tasks.filter(task => task.phase === "blocked" && (plan(task.project) || task.owner === role));
+  const coordination = state.tasks.filter(task => task.phase === "blocked" && task.coordination?.assignee === role && task.owner !== role);
+  const groups = [
+    {id:"own",title:"可開始的工作",icon:"inbox",tasks:own},
+    {id:"blocked",title:"需要協助",icon:"alert",tasks:blocked},
+    {id:"review",title:"待我審查",icon:"check",tasks:review}
+  ];
+  return `<section class="hero"><div><small>${memberName(role)}的工作空間</small><h1>待處理工作</h1><p>交付成果、處理卡關，接續下一項工作。</p></div><a class="button" href="#project">${icon("project")} 查看專案</a></section>
+  <div class="metrics">${groups.map(group => `<button class="metric" type="button" data-command="metric" data-id="${group.id}" aria-pressed="${metric === group.id}"><span class="metric-icon">${icon(group.icon)}</span><span><strong>${group.tasks.length}</strong><small>${group.title}</small></span></button>`).join("")}</div>
+  <div class="columns"><div class="stack">${groups.filter(group => !metric || metric === group.id).map(group => taskSection(group.title,group.tasks)).join("")}${!metric && coordination.length ? taskSection("待我協調",coordination) : ""}</div>
+  <div class="stack">${projectId ? timeline(projectById(projectId),true) : '<p class="panel empty">目前沒有已授權的專案。</p>'}<section class="panel"><div class="section-head"><h2>近期交接</h2><a class="text-button" href="#log">全部紀錄</a></div>${sorted(state.events).slice(0,3).map(eventRow).join("")}</section></div></div>`;
+}
+
+
+function managerPage() {
+  const {today,decisions,blocked,milestones} = managerOverview(state);
+  const displayDate = (date) => date.slice(5).replace("-","/");
+  const actionNeeded = blocked.filter(task => !task.coordination || task.coordination.due < today).length;
+  const showContext = task => `${esc(projectById(task.project).title)} · ${esc(task.title)}`;
+  const planOverview=state.teams.map(team=>{
+    const projects=state.projects.filter(project=>project.team===team.id);
+    return `<section class="panel"><div class="section-head"><h2>${esc(team.name)}</h2><small>${projects.length} 個計畫</small></div>
+      ${projects.map(project=>{
+        const work=state.tasks.filter(task=>task.project===project.id);
+        const done=work.filter(task=>task.phase==="done").length;
+        return `<article class="event"><button class="text-button" type="button" data-command="project" data-id="${project.id}">${esc(project.title)}</button><small>${done} / ${work.length} 項已確認</small></article>`;
+      }).join("")||'<p class="empty">沒有計畫。</p>'}</section>`;
+  }).join("");
+  return `<section class="hero manager-hero">
+    <div><small>精密機電組</small><h1>主管總覽</h1><p>查看待決策、待協調與本週交付。</p></div>
+    <span class="manager-date">${today.replaceAll("-"," / ")}</span>
+  </section>
+  <nav class="manager-metrics" aria-label="總覽區塊">
+    <a class="metric" href="#manager-decisions" data-command="section" data-id="manager-decisions"><span class="metric-icon">${icon("inbox")}</span><span><strong>${decisions.length}</strong><small>等我決定</small></span></a>
+    <a class="metric" href="#manager-blocked" data-command="section" data-id="manager-blocked"><span class="metric-icon">${icon("alert")}</span><span><strong>${actionNeeded}</strong><small>待安排或逾期協調</small></span></a>
+    <a class="metric" href="#manager-milestones" data-command="section" data-id="manager-milestones"><span class="metric-icon">${icon("check")}</span><span><strong>${milestones.length}</strong><small>本週與逾期交付</small></span></a>
+  </nav>
+  <div class="columns manager-columns"><div class="stack">
+    <section class="panel" id="manager-decisions" tabindex="-1">
+      <div class="section-head"><h2>等我決定</h2><span class="pill">${decisions.length} 項</span></div>
+      ${decisions.map(item => {
+        const task = taskById(item.task);
+        return `<article class="manager-item decision-item">
+          <div class="manager-item-top"><small>${showContext(task)} · ${memberName(item.by)}提出</small><span class="pill ${item.due <= today ? "blocked" : ""}">${item.due < today ? "已逾期 · " : item.due === today ? "今天 · " : "決策期限 · "}${displayDate(item.due)}</span></div>
+          <h3>${esc(item.question)}</h3>
+          <div class="decision-proposal"><strong>承辦建議</strong><p>${esc(item.proposal)}</p></div>
+          <p class="manager-impact"><b>影響</b>　${esc(item.impact)}</p>
+          <div class="manager-actions">${Object.entries(decisionOutcomes).map(([action,label]) => button(label,"manage",`data-id="${item.id}" data-action="${action}"`,action === "adopt")).join("")}
+          <button class="text-button" type="button" data-command="detail" data-id="${task.id}">查看原工作</button></div>
+        </article>`;
+      }).join("") || '<p class="empty">目前沒有待決策事項。</p>'}
+    </section>
+    <section class="panel" id="manager-blocked" tabindex="-1">
+      <div class="section-head"><h2>需要我協調</h2><span class="pill">${blocked.length} 項卡關</span></div>
+      ${blocked.map(task => {
+        const entry = task.coordination;
+        return `<article class="manager-item">
+          <div class="manager-item-top"><small>${esc(projectById(task.project).title)} · ${memberName(task.owner)}</small><span class="pill ${!entry || entry.due < today ? "blocked" : "ready"}">${!entry ? "待安排" : entry.due < today ? "回覆逾期" : "協調中"}</span></div>
+          <h3>${esc(task.title)}</h3><p>${esc(task.problem)}</p>
+          ${entry ? `<p class="manager-impact"><b>${memberName(entry.assignee)}</b> · ${displayDate(entry.due)} 前回覆${entry.note ? " · "+esc(entry.note) : ""}</p>` : ""}
+          <div class="manager-actions">${plan(task.project) ? button(entry ? "調整協調安排" : "安排協調","manage",`data-id="${task.id}" data-action="coordinate"`)+button("解除卡關","action",`data-id="${task.id}" data-action="resolve"`) : ""}<button class="text-button" type="button" data-command="detail" data-id="${task.id}">查看詳情</button></div>
+        </article>`;
+      }).join("") || '<p class="empty">目前沒有需要協調的卡關。</p>'}
+    </section>
+  </div><div class="stack">
+    <section class="panel" id="manager-milestones" tabindex="-1">
+      <div class="section-head"><h2>本週重要交付</h2><span class="pill">${milestones.length} 項</span></div>
+      ${milestones.map(task => `<article class="milestone">
+        <div class="milestone-date ${task.due < today ? "overdue" : ""}"><strong>${displayDate(task.due)}</strong><small>${task.due < today ? "逾期" : task.due === today ? "今日" : "到期"}</small></div>
+        <div><button class="milestone-title" type="button" data-command="detail" data-id="${task.id}">${esc(task.title)}</button><small>${esc(projectById(task.project).title)} · ${memberName(task.owner)}</small>${badge(task)}</div>
+      </article>`).join("") || '<p class="empty">本週沒有到期或逾期的未確認交付。</p>'}
+      <a class="text-button" href="#project">查看專案流程</a>
+    </section>
+    <section class="panel"><div class="section-head"><h2>最近的主管處理</h2><a class="text-button" href="#log">交付紀錄</a></div>
+      ${sorted(state.events.filter(item => ["decisionAnswered","coordinated","resolved"].includes(item.type))).slice(0,4).map(eventRow).join("") || '<p class="empty">決策和協調完成後會顯示在這裡。</p>'}
+    </section>
+  </div></div><section class="schedule-agenda" aria-label="小組計畫總覽"><div class="section-head"><h2>小組計畫總覽</h2></div><div class="team-overview">${planOverview}</div></section>`;
+}
+
+function projectPage() {
+  const project=projectById(projectId);
+  const groups=new Map();
+  for (const item of state.projects) {
+    if (!groups.has(item.team)) groups.set(item.team,[]);
+    groups.get(item.team).push(item);
+  }
+  const rail=[...groups].map(([team,projects])=>`<div class="project-group">
+    <h3>${esc(state.teams.find(item=>item.id===team)?.name ?? "專案")}</h3>
+    ${projects.map(item=>`<button class="project-choice" type="button" data-command="project" data-id="${esc(item.id)}" ${item.id===projectId?'aria-current="true"':""}>
+      ${icon("project")}<span>${esc(item.title)}</span>
+    </button>`).join("")}</div>`).join("");
+  const heading=`<div class="page-title"><div><h1>專案流程</h1><p>查看專案細節、交付順序與進度。</p></div>${writeTeams().length ? button(icon("plus")+" 新增專案","new-project") : ""}</div>`;
+  const summary=project?`<article class="panel project-summary">
+    <div class="section-head"><div><p class="muted">${esc(state.teams.find(team=>team.id===project.team)?.name ?? "專案")}</p><h2>${esc(project.title)}</h2></div>
+      ${canEditProject(project.id)?button("編輯專案","project-edit",`data-id="${esc(project.id)}"`):""}</div>
+    <dl class="project-facts">
+      <div><dt>交付目標</dt><dd>${esc(project.goal || "—")}</dd></div>
+      ${project.details ? `<div><dt>詳細說明</dt><dd>${esc(project.details)}</dd></div>` : ""}
+    </dl>
+    ${canEditProject(project.id) ? `<div class="project-tools">
+      ${plan(project.id) ? `<a class="button" href="#outline">${icon("outline")} 從心智圖建立工作</a>` : ""}
+      ${button(icon("plus")+" 新增工作","new-task","",true)}</div>` : ""}
+  </article>`:'<section class="panel empty">目前沒有已授權的專案。</section>';
+  return `${heading}<div class="project-layout">
+    <aside class="panel project-rail"><div class="section-head"><h2>專案清單</h2><span class="pill">${state.projects.length} 個</span></div>
+    <nav aria-label="專案清單">${rail || '<p class="empty">尚無專案。</p>'}</nav></aside>
+    <div class="stack project-body">${summary}
+    ${project ? `<div class="columns project-work">${timeline(project)}<div>${taskSection("工作明細",state.tasks.filter(task=>task.project===project.id))}</div></div>` : ""}
+    </div>
+  </div>`;
+}
+
+function outlinePage() {
+  const draft = outlineDraft();
+  const project = projectById(projectId);
+  const heading = `<div class="page-title outline-title"><div><h1>從心智圖建立工作</h1><p>匯入至「${esc(project.title)}」</p></div><a class="button" href="#project">返回專案流程</a></div>`;
+  if (!draft.preview) {
+    const screenshot = screenshotOf(projectId);
+    const imageMode = draft.mode === "image";
+    const data = screenshot?.result;
+    const busy = screenshot?.running;
+    const toggle = `<div class="outline-input-picker" aria-label="匯入方式">
+      <button type="button" class="button" data-command="outline-mode" data-id="text" aria-pressed="${!imageMode}">貼上文字</button>
+      <button type="button" class="button" data-command="outline-mode" data-id="image" aria-pressed="${imageMode}">上傳截圖</button>
+    </div>`;
+    const editor = `<section class="panel outline-source-panel">
+      <div class="section-head"><h2>${imageMode ? "核對辨識大綱" : "貼上心智圖大綱"}</h2>${imageMode ? "" : button("載入新制圖範例","outline-example")}</div>
+      ${data && imageMode ? `<p class="outline-ocr-result" role="status">${data.flat ? "已擷取文字，請依原圖補上階層。" : "已整理大綱，請依原圖核對節點名稱和層級。"} ${data.unreadable ? `有 ${data.unreadable} 個節點無法讀出文字。` : ""}${data.ignored ? ` 已排除最右欄 ${data.ignored} 個節點。` : ""}</p>` : ""}
+      <label class="outline-field" for="outline-source"><span>文字大綱</span><textarea id="outline-source" rows="12" maxlength="30000" spellcheck="false" placeholder="${imageMode ? "辨識結果會填入這裡，你可以直接修正" : "將心智圖的文字大綱貼在這裡"}" ${busy ? "readonly" : ""}>${esc(draft.source)}</textarea></label>
+      <p class="muted">一行一個節點，用空格或 Tab 保留階層。若已有交付成果，可寫成「工作名稱｜交付成果」。</p>
+      ${!imageMode ? '<p id="outline-error" class="form-error" role="alert" tabindex="-1" hidden></p>' : ""}
+      <div class="outline-actions">${button("產生工作草稿","outline-parse",busy ? "disabled" : "",true)}</div>
+    </section>`;
+    const upload = `<section class="panel screenshot-panel">
+      <div class="section-head"><h2>心智圖截圖</h2></div>
+      <label class="outline-field" for="outline-image">選擇截圖
+        <input id="outline-image" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" ${busy ? "disabled" : ""}>
+      </label>
+      <p class="muted">PNG、JPEG 或 WebP，上限 12 MB。辨識在此瀏覽器進行。</p>
+      ${screenshot?.url ? `<figure class="outline-figure"><a href="${screenshot.url}" target="_blank" rel="noopener noreferrer" aria-label="另開原圖查看"><img src="${screenshot.url}" alt="心智圖原圖預覽"></a><figcaption>${esc(screenshot.name)} · 點圖可放大</figcaption></figure>` : ""}
+      <label class="screenshot-check"><input id="outline-ignore-last" type="checkbox" ${draft.omitLast ? "checked" : ""} ${busy ? "disabled" : ""}> 排除最右欄（例如協作人員）</label>
+      <p id="screenshot-progress" class="muted" aria-live="polite">${esc(screenshot?.progress)}</p>
+      <p class="form-error" role="alert" ${screenshot?.error ? "" : "hidden"}>${esc(screenshot?.error)}</p>
+      <p id="outline-error" class="form-error" role="alert" tabindex="-1" hidden></p>
+      <div class="outline-actions">${button("辨識並填入大綱","outline-recognize",!screenshot || busy ? "disabled" : "",true)}</div>
+    </section>`;
+    return `${heading}${toggle}${imageMode ? `<div class="outline-image-layout">${upload}${editor}</div>` : editor}`;
+  }
+  const entries = draft.entries;
+  const selected = entries.filter(entry => entry.selected);
+  const existing = state.tasks.filter(task => task.project === projectId);
+  const existingMap = new Map(existing.map(task => [task.id,task]));
+  const roleOptions = (current = "") => Object.entries(assignable(projectId)).map(([id,name]) =>
+    `<option value="${id}" ${current === id ? "selected" : ""}>${esc(name)}</option>`).join("");
+  const ready = selected.filter(entry => !entry.after || existingMap.get(entry.after)?.phase === "done").length;
+  const nodeTree = entries.map(entry => `<li class="outline-node ${entry.branch ? "outline-branch" : ""}" style="--depth:${Math.min(entry.trail.length,6)}"><label>
+    <input type="checkbox" data-outline-select="${entry.id}" ${entry.selected ? "checked" : ""}>
+    <span>${esc(entry.heading)}${entry.branch ? ' <small>分支</small>' : ""}</span></label></li>`).join("");
+  const rows = selected.map(entry => {
+    const newOptions = selected.filter(candidate => candidate.id !== entry.id).map(candidate => `<option value="${candidate.id}" ${candidate.id === entry.after ? "selected" : ""}>${esc(candidate.title || candidate.heading)}</option>`).join("");
+    const currentOptions = existing.map(task => `<option value="${task.id}" ${task.id === entry.after ? "selected" : ""}>${esc(task.title)}</option>`).join("");
+    const missing = entry.after && !existingMap.has(entry.after) && !selected.some(candidate => candidate.id === entry.after);
+    const afterOptions = (missing ? `<option value="${esc(entry.after)}" selected>原前置工作未勾選，請重新選擇</option>` : "")+
+      (newOptions ? `<optgroup label="本次匯入">${newOptions}</optgroup>` : "")+
+      (currentOptions ? `<optgroup label="專案現有工作">${currentOptions}</optgroup>` : "");
+    return `<article class="outline-job" aria-label="${esc(entry.heading)}">
+      <div class="outline-job-head"><div><small>${esc(entry.trail.join(" / ") || project.title)}</small><h3>${esc(entry.heading)}</h3></div><span class="pill ${!entry.after || existingMap.get(entry.after)?.phase === "done" ? "ready" : "waiting"}" data-outline-status="${entry.id}">${!entry.after || existingMap.get(entry.after)?.phase === "done" ? "可立即開始" : "等待前置"}</span></div>
+      <div class="outline-fields" data-outline-row="${entry.id}">
+        <label class="outline-field outline-wide">工作名稱<input data-outline-field="title" value="${esc(entry.title)}" maxlength="80"></label>
+        <label class="outline-field outline-wide">交付成果<input data-outline-field="deliverable" value="${esc(entry.deliverable)}" maxlength="160" placeholder="例如：確認版設備尺寸表"></label>
+        <label class="outline-field">主責<select data-outline-field="owner">${roleOptions(entry.owner)}</select></label>
+        <label class="outline-field">審查人<select data-outline-field="reviewer">${roleOptions(entry.reviewer)}</select></label>
+        <label class="outline-field">前置工作<select data-outline-field="after"><option value="">可立即開始</option>${afterOptions}</select></label>
+        <label class="outline-field">期限（選填）<input type="date" data-outline-field="due" value="${esc(entry.due)}"></label>
+      </div>
+    </article>`;
+  }).join("");
+  return `${heading}<div class="outline-layout"><section class="panel outline-tree">
+    <div class="section-head"><h2>原始大綱</h2><button type="button" class="text-button" data-command="outline-edit">編輯大綱</button></div>
+    <p class="muted">預選末端節點，也可勾選要獨立交付的分支。</p><ul>${nodeTree}</ul>
+  </section><section class="panel outline-review">
+    <div class="section-head"><h2>工作草稿</h2><span class="pill">${selected.length} 項</span></div>
+    <p class="muted">有先後順序的工作，請指定前置工作。啟動時只通知可立即開始的主責。</p>
+    ${selected.length > 1 ? `<div class="outline-batch"><label class="outline-field">批次主責<select id="outline-batch-owner">${roleOptions("engineer")}</select></label><label class="outline-field">批次審查人<select id="outline-batch-reviewer">${roleOptions("reviewer")}</select></label>${button("套用到勾選項目","outline-assign")}</div>` : ""}
+    ${rows || '<p class="empty">先從原始大綱勾選要建立的工作。</p>'}
+    <p id="outline-error" class="form-error" role="alert" tabindex="-1" hidden></p>
+    <div class="outline-actions"><span class="muted" id="outline-summary" aria-live="polite">${ready} 項可開始，${selected.length-ready} 項等待前置</span>${button("建立並啟動工作","outline-start",selected.length ? "" : "disabled",true)}</div>
+  </section></div>`;
+}
+
+function outlineError(error) {
+  const target = $("#outline-error");
+  target.textContent = error.name === "QuotaExceededError" ? "瀏覽器儲存空間不足，這批工作尚未建立。" : error.message;
+  target.hidden = false;
+  target.focus();
+}
+
+function refreshOutlineReadiness(draft) {
+  const entries = draft.entries.filter(entry => entry.selected);
+  let ready = 0;
+  for (const entry of entries) {
+    const canStart = !entry.after || taskById(entry.after)?.phase === "done";
+    if (canStart) ready++;
+    const badge = $(`[data-outline-status="${entry.id}"]`);
+    badge.textContent = canStart ? "可立即開始" : "等待前置";
+    badge.className = `pill ${canStart ? "ready" : "waiting"}`;
+  }
+  $("#outline-summary").textContent = `${ready} 項可開始，${entries.length-ready} 項等待前置`;
+}
+
+function logPage() {
+  return `<div class="page-title"><div><h1>交付紀錄</h1><p>交付、審查與卡關會自動留下紀錄。</p></div>${button(icon("download")+" 匯出週報","export")}</div><section class="panel">${sorted(state.events).map(eventRow).join("") || '<p class="empty">尚無交付紀錄。</p>'}</section>`;
+}
+
+function notifications() {
+  const entries = sorted(state.notices.filter(notice => notice.role === role));
+  return `<div class="page-title"><div><h1>站內通知</h1><p>${memberName(role)}的交接通知</p></div>${entries.some(entry => !entry.read) ? button("全部標為已讀","read-all") : ""}</div>
+  <section class="panel">${entries.map(entry => `<article class="event ${entry.read ? "" : "unread"}"><strong>${esc(entry.message)}</strong><small>${formatTime(entry.at)}</small><button type="button" class="text-button" data-command="notice" data-id="${entry.id}">查看工作</button></article>`).join("") || '<p class="empty">目前沒有通知。</p>'}</section>`;
+}
+
+function render() {
+  const current=page();
+  for (const url of mediaUrls.values()) URL.revokeObjectURL(url);
+  mediaUrls.clear();
+  $("#role-controls").innerHTML=cloudEnabled? `<span class="session-label">${role?memberName(role):"正式會員"}</span>
+    ${signedIn?button("重新整理","cloud-refresh")+button("登出","cloud-logout"):button("Google 登入","cloud-login","",true)}`:
+    `<label class="role">示範身分 <select id="role" aria-label="示範身分">${Object.entries(localState.members).map(([id,p])=>`<option value="${esc(id)}" ${id===role?"selected":""}>${esc(p.name==="主管"&&p.access==="manager"?"第一級主管":p.name)}</option>`).join("")}</select></label>`;
+  const nav=["inbox",...(seesOverview(state,role)?["manager"]:[]),"project","calendar","gantt","worklogs","log",...(membersPageAllowed(state.members[role])?["members"]:[])];
+  $("#navigation").innerHTML = nav.map(name => `<a class="nav-link" href="#${name}" ${current === name || (name === "project" && current === "outline") ? 'aria-current="page"' : ""}>${icon(name==="worklogs"?"log":name)}${pages[name]}</a>`).join("");
+  const unread = state.notices.filter(notice => notice.role === role && !notice.read).length;
+  $("#bell").innerHTML = icon("bell")+(unread ? `<b>${unread}</b>` : "");
+  $("#bell").setAttribute("aria-label",unread ? `站內通知，${unread} 則未讀` : "站內通知");
+  $("#crumb").textContent=pages[current];
+  $("#mode-label").textContent=cloudEnabled?"Supabase 工作區":"示範工作區";
+  if (cloudEnabled && (!role || !state.members[role]?.active)) {
+    $("#main").innerHTML=`<section class="panel"><h1>會員登入</h1><p>${esc(authMessage)}</p></section>`;
+    return;
+  }
+  const views={inbox,manager:managerPage,project:projectPage,outline:outlinePage,log:logPage,notifications,
+    calendar:()=>schedulePage("calendar"),gantt:()=>schedulePage("gantt"),worklogs:workLogPage,members:membersPage};
+  $("#main").innerHTML=views[current]();
+}
+
+function modal(title,content) {
+  $("#dialog-content").innerHTML = `<div class="modal"><div class="section-head"><h2 id="dialog-title">${esc(title)}</h2><button class="icon-button" type="button" data-command="close" aria-label="關閉">${icon("close")}</button></div>${content}</div>`;
+  if (!dialog.open) dialog.showModal();
+  dialog.querySelector("[autofocus],input,textarea,button")?.focus();
+}
+
+function details(task) {
+  modalTaskId = task.id;
+  const predecessor = taskById(task.after);
+  const latest = task.links.at(-1);
+  const decisions = state.decisions.filter(item => item.task === task.id);
+  const pending = decisions.some(item => item.state === "pending");
+  const canRequest = role === task.owner && task.phase !== "done" && !pending;
+  modal(task.title,`<div class="detail"><div>${badge(task)} · ${esc(projectById(task.project).title)}</div><p><b>交付物</b>　${esc(task.deliverable)}</p><p><b>主責</b>　${memberName(task.owner)}　<b>審查</b>　${memberName(task.reviewer)}</p>
+  ${task.outlinePath?.length ? `<p><b>心智圖來源</b>　${esc(task.outlinePath.join(" / "))}</p>` : ""}
+  ${task.start ? `<p><b>開始</b>　${esc(task.start)}</p>` : ""}
+  ${task.due ? `<p><b>期限</b>　${esc(task.due)}</p>` : ""}
+  ${task.urgent ? `<p><b>臨時工作</b>　${esc(categories[task.category]??"其他")}</p>` : ""}
+  ${task.collaborators?.length ? `<p><b>協作</b>　${task.collaborators.map(memberName).join("、")}</p>` : ""}
+  ${predecessor ? `<p><b>前置工作</b>　${esc(predecessor.title)}　${badge(predecessor)}</p>` : ""}
+  ${task.problem && task.phase === "blocked" ? `<p><b>卡關說明</b>　${esc(task.problem)}</p>` : ""}
+  ${task.resolution && task.phase !== "blocked" ? `<p><b>處理回覆</b>　${esc(task.resolution)}</p>` : ""}
+  ${task.revision && task.phase === "revision" ? `<p><b>修改意見</b>　${esc(task.revision)}</p>` : ""}
+  ${latest ? `<div><b>交付版本</b>${task.links.map((link,index) => `<div><a href="${esc(evidenceUrl(link.url))}" target="_blank" rel="noopener noreferrer">開啟第 ${index+1} 版成果</a> <small>${formatTime(link.at)}</small></div>`).join("")}</div>` : ""}
+  ${task.phase === "blocked" && task.coordination ? `<p><b>協調安排</b>　${memberName(task.coordination.assignee)} · ${esc(task.coordination.due)} 前回覆${task.coordination.note ? " · "+esc(task.coordination.note) : ""}</p>` : ""}
+  ${decisions.length ? `<div class="detail-decisions"><b>主管決策</b>${[...decisions].reverse().map(item => `<article><strong>${esc(item.question)}</strong><p>${item.state === "pending" ? "待確認 · "+esc(item.due) : decisionOutcomes[item.outcome]+" · "+esc(item.result)}</p></article>`).join("")}</div>` : ""}
+  <div class="modal-actions">${canWriteLog(task.project)?button("新增關聯紀錄","log-new",`data-id="${task.id}"`):""}${plan(task.project) ? button("編輯排程","schedule-edit",`data-id="${task.id}"`) : ""}${canRequest ? button("請主管決策","manage",`data-id="${task.id}" data-action="request"`) : ""}${actions(task,state,role).map((action,index) => button(actionText[action],"action",`data-id="${task.id}" data-action="${action}"`,index === 0)).join("")}</div></div>`);
+}
+
+function formBody(fields,submit,kind) {
+  return `<form data-kind="${kind}">${fields}<p class="form-error" role="alert" hidden></p><div class="modal-actions">${button("取消","close")}<button class="button primary" type="submit">${submit}</button></div></form>`;
+}
+
+function actionDialog(task,action) {
+  if (!actions(task,state,role).includes(action)) return;
+  modalTaskId = task.id;
+  const sampleLink = new URL("./sample-drawing.txt",location.href).href;
+  const fields = {
+    submit:`<label>成果連結<input type="url" name="value" placeholder="https://…" required maxlength="2048" autofocus></label><p class="muted">送出後會通知 ${memberName(task.reviewer)} 審查。</p><button class="text-button" type="button" data-command="sample" data-link="${esc(sampleLink)}">填入示範成果連結</button>`,
+    approve:"<p>確認核可這次交付？已就緒的後續工作會自動通知接手人。</p>",
+    revise:'<label>修改意見<textarea name="value" required maxlength="500" rows="3" autofocus></textarea></label>',
+    block:'<label>需要什麼協助<textarea name="value" required maxlength="500" rows="3" autofocus></textarea></label>',
+    resolve:'<label>處理回覆<textarea name="value" required maxlength="500" rows="3" autofocus></textarea></label>'
+  };
+  modal(actionText[action],formBody(`<p class="muted">${esc(task.title)}</p>${fields[action]}<input type="hidden" name="action" value="${action}">`,"確認送出","action"));
+}
+
+
+function managerDialog(id,action) {
+  const decision = state.decisions.find(item => item.id === id);
+  const task = taskById(decision?.task ?? id);
+  if (!task) return;
+  const date = dateKey();
+  const dueField = (label,value = date) => `<label>${label}<input type="date" name="due" min="${date}" value="${esc(value)}" required></label>`;
+  const hidden = `<input type="hidden" name="action" value="${action}"><input type="hidden" name="id" value="${id}">`;
+  let title,fields,submit;
+  switch(action) {
+    case "request":
+      title = "請主管決策";
+      submit = "送出決策";
+      fields = `<label>需要主管決定什麼？<textarea name="question" rows="2" required maxlength="180" autofocus></textarea></label>
+        <label>你的建議<textarea name="proposal" rows="2" required maxlength="320"></textarea></label>
+        <label>若未決定會影響什麼？<textarea name="impact" rows="2" required maxlength="320"></textarea></label>${dueField("決策期限")}`;
+      break;
+    case "coordinate": {
+      const current = task.coordination;
+      title = current ? "調整協調安排" : "安排協調";
+      submit = "確認安排";
+      fields = `<p>${esc(task.problem)}</p><label>協調人<select name="assignee">${Object.entries(assignable(task.project)).map(([person,name]) => `<option value="${person}" ${person === (current?.assignee ?? "lead") ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
+        ${dueField("回覆期限",current?.due && current.due >= date ? current.due : date)}
+        <label>協調重點（選填）<textarea name="note" rows="2" maxlength="320">${esc(current?.note)}</textarea></label>`;
+      break;
+    }
+    case "adopt":
+      title = "採用建議";
+      submit = "確認採用";
+      fields = `<p>${esc(decision?.proposal)}</p><p class="muted">送出後，原工作會保留決定並通知承辦。</p>`;
+      break;
+    case "adjust":
+    case "clarify":
+      title = decisionOutcomes[action];
+      submit = "送出回覆";
+      fields = `<p>${esc(decision?.question)}</p><label>${action === "adjust" ? "調整後的安排" : "需要補充的資料"}<textarea name="note" rows="3" maxlength="500" required autofocus></textarea></label>`;
+      break;
+    default: return;
+  }
+  modal(title,formBody(`<p class="muted">${esc(task.title)}</p>${fields}${hidden}`,submit,"manage"));
+}
+
+function options(entries,selected="") {
+  return entries.map(([value,label])=>`<option value="${esc(value)}" ${value===selected?"selected":""}>${esc(label)}</option>`).join("");
+}
+
+function schedulePage(mode) {
+  return renderSchedule({mode,month:scheduleMonth,tasks:state.tasks,projects:state.projects,
+    members:roster(state),filter:scheduleFilter,write:state.projects.some(project=>plan(project.id)),esc,icon});
+}
+
+function newProject() {
+  const teams=writeTeams();
+  if (!teams.length) return;
+  modal("新增專案",formBody(`<label>小組<select name="team">${options(teams.map(team=>[team.id,team.name]),projectTeam(projectId))}</select></label>
+    <label>專案名稱<input name="title" maxlength="80" required></label><label>交付目標<textarea name="goal" maxlength="200" required rows="3"></textarea></label>`,"建立專案","project"));
+}
+
+function editProject(project) {
+  if (!project || !canEditProject(project.id)) return;
+  modal("編輯專案",formBody(`
+    <input type="hidden" name="id" value="${esc(project.id)}">
+    <input type="hidden" name="expected" value="${esc(versions.get(project.team))}">
+    <label>專案名稱<input name="title" value="${esc(project.title)}" maxlength="80" required autofocus></label>
+    <label>交付目標<textarea name="goal" maxlength="200" required rows="3">${esc(project.goal)}</textarea></label>
+    <label>詳細說明<textarea name="details" maxlength="2000" rows="6" placeholder="例如計畫範圍、背景與注意事項">${esc(project.details)}</textarea></label>
+  `,"儲存專案","project-edit"));
+}
+
+function newTask({urgent=false,date="",task}={}) {
+  const selected=task?.project || (urgent?scheduleFilter.project:"") || projectId;
+  const writable=state.projects.filter(project=>task || urgent ? plan(project.id) : canEditProject(project.id));
+  const project=writable.find(p=>p.id===selected) ?? writable[0];
+  if (!project) {flash("請先建立可編排的專案。");return;}
+  const ownerOptions=Object.entries(assignable(project.id));
+  const defaults=task ?? {project:project.id,urgent,start:date,due:date,collaborators:[]};
+  const owner=defaults.owner ?? ownerOptions[0]?.[0];
+  const reviewer=defaults.reviewer ?? ownerOptions.find(([id])=>id!==owner)?.[0];
+  const previous=state.tasks.filter(item=>item.project===project.id&&item.id!==task?.id).map(item=>[item.id,item.title]);
+  modalTaskId=task?.id ?? null;
+  const fields=`<input type="hidden" name="id" value="${esc(task?.id)}"><label>專案<select name="project" ${task?"disabled":""}>${options(writable.map(p=>[p.id,p.title]),project.id)}</select></label>
+    <label>工作名稱<input name="title" value="${esc(defaults.title)}" maxlength="80" required autofocus></label>
+    <label>交付成果<input name="deliverable" value="${esc(defaults.deliverable)}" maxlength="160" required></label>
+    <div class="form-grid"><label>主責<select name="owner" required><option value="">選擇主責</option>${options(ownerOptions,owner)}</select></label>
+    <label>審查人<select name="reviewer" required><option value="">選擇審查人</option>${options(ownerOptions,reviewer)}</select></label></div>
+    <fieldset class="collaborators"><legend>協作人員</legend>${ownerOptions.map(([id,name])=>`<label><input type="checkbox" name="collaborators" value="${id}" ${defaults.collaborators?.includes(id)?"checked":""}> ${esc(name)}</label>`).join("") || "請先將成員加入小組。"}</fieldset>
+    <div class="form-grid"><label>開始日<input type="date" name="start" value="${esc(defaults.start)}"></label><label>截止日<input type="date" name="due" value="${esc(defaults.due)}"></label></div>
+    <p id="schedule-conflicts" class="muted" aria-live="polite"></p>
+    <div class="form-grid"><label>前置工作<select name="after"><option value="">可立即開始</option>${options(previous,defaults.after)}</select></label><label>類別<select name="category"><option value="">一般工作</option>${options(Object.entries(categories),defaults.category|| (urgent?"presentation":""))}</select></label></div>
+    <label class="inline-label"><input type="checkbox" name="urgent" ${defaults.urgent?"checked":""}> 標記為臨時插單</label>`;
+  modal(task?"編輯排程":urgent?"新增臨時工作":"新增工作",formBody(fields,task?"儲存排程":"建立工作","task"));
+  updateConflicts(dialog.querySelector("form"));
+}
+
+function updateConflicts(form) {
+  const fields=new FormData(form);
+  const probe={id:fields.get("id"),owner:fields.get("owner"),start:fields.get("start"),due:fields.get("due")};
+  const conflicts=state.tasks.filter(task=>overlaps(task,probe));
+  const message=$("#schedule-conflicts");
+  if (message) message.textContent=conflicts.length?`時段重疊：${conflicts.map(task=>task.title).slice(0,4).join("、")}`:"";
+}
+
+function updateTaskProject(form) {
+  const project=form.elements.project.value;
+  const members=Object.entries(assignable(project));
+  form.elements.owner.innerHTML='<option value="">選擇主責</option>'+options(members,members[0]?.[0]);
+  form.elements.reviewer.innerHTML='<option value="">選擇審查人</option>'+options(members,members[1]?.[0]);
+  form.elements.after.innerHTML='<option value="">可立即開始</option>'+options(state.tasks.filter(t=>t.project===project).map(t=>[t.id,t.title]));
+  form.querySelector(".collaborators").innerHTML='<legend>協作人員</legend>'+members.map(([id,name])=>
+    `<label><input type="checkbox" name="collaborators" value="${esc(id)}"> ${esc(name)}</label>`).join("");
+  updateConflicts(form);
+}
+
+const logFields=[
+  ["title","子項或紀錄標題",100],["section","分項名稱",160],["entryDate","進場日期",0],
+  ["date","作業日期",0],["participants","參與人員",160],["focus","本週主要工作內容",4000],
+  ["activity","工作內容",4000],["location","地點",160],["result","執行內容與產出",4000],
+  ["problem","異常／問題",4000],["conclusion","產出成果里程碑與結論",4000],["next","下一步",4000]
+];
+
+function workLogPage() {
+  const records=state.workLogs.filter(record=>(!logFilter.project || record.project===logFilter.project) &&
+    (!logFilter.date || record.date===logFilter.date) && (!logFilter.author || record.author===logFilter.author))
+    .sort((a,b)=>b.date.localeCompare(a.date) || b.updatedAt-a.updatedAt);
+  return `<div class="page-title"><div><h1>工作紀錄簿</h1><p>查看場域紀錄、照片、影片和執行結果。</p></div>
+    ${state.projects.some(p=>canWriteLog(p.id))?button(icon("plus")+" 新增紀錄","log-new","",true):""}</div>
+    <div class="panel schedule-filters">
+    <label>專案 <select id="log-project"><option value="">全部專案</option>${options(state.projects.map(p=>[p.id,p.title]),logFilter.project)}</select></label>
+    <label>作業日期 <input id="log-date" type="date" value="${esc(logFilter.date)}"></label>
+    <label>記錄人 <select id="log-author"><option value="">全體記錄人</option>${options(Object.entries(state.members).map(([id,m])=>[id,m.name]),logFilter.author)}</select></label></div>
+    <div class="stack log-list">${records.map(record=>{
+      const task=taskById(record.task);
+      const project=projectById(record.project);
+      const line=text=>esc(text||"—");
+      const cells=[["異常／問題",record.problem],["產出成果里程碑與結論",record.conclusion],["下一步",record.next]];
+      const media=record.media.map(file=>`<div class="media-card"><button type="button" class="text-button" data-command="log-media" data-id="${record.id}" data-action="${esc(file.id)}">${esc(file.name)}</button><div class="media-preview" id="preview-${esc(file.id)}"></div></div>`).join("");
+      return `<article class="panel log-card"><div class="section-head"><div><h2>${esc(record.title)}</h2><small>${esc(project.title)}${task?" · "+esc(task.title):""}</small></div>
+        <div class="manager-actions">${record.author===role||isAdmin(state,role)?button("編輯紀錄","log-edit",`data-id="${record.id}"`):""}${button("下載 Word","log-export",`data-id="${record.id}"`)}</div></div>
+        <div class="log-table-wrap"><table class="log-table"><tbody>
+          <tr><th colspan="2">${line(record.section||project.title)}</th><th colspan="2">${line(record.title)}</th></tr>
+          <tr><td>${line(record.entryDate)}</td><td>記錄人　${memberName(record.author)}</td><td colspan="2">參與人員　${line(record.participants)}</td></tr>
+          <tr><th colspan="4">本週主要工作內容　${line(record.focus)}</th></tr>
+          <tr><th>作業日期</th><th>工作內容</th><th>地點</th><th>執行內容與產出</th></tr>
+          <tr><td>${line(record.date)}</td><td>${line(record.activity)}</td><td>${line(record.location)}</td><td>${line(record.result)}${media}</td></tr>
+          ${cells.map(([title,value])=>`<tr><th colspan="4">${title}</th></tr><tr><td colspan="4">${line(value)}</td></tr>`).join("")}
+        </tbody></table></div></article>`;
+    }).join("") || '<p class="panel empty">沒有符合篩選的工作紀錄。</p>'}</div>`;
+}
+
+const canWriteLog = project => isAdmin(state,role)||Object.hasOwn(state.members[role]?.teams??{},projectTeam(project));
+const mediaUrls=new Map();
+const logById=id=>state.workLogs.find(record=>record.id===id);
+const fetchAttachment=async attachment=>{
+  const blob=await (cloudEnabled?fetchMedia(attachment.path):getLocalMedia(attachment.id));
+  if (!blob) throw new Error("找不到附件檔案。");
+  return blob;
+};
+
+function logEditor({record,task}={}) {
+  if (record && record.author!==role && !isAdmin(state,role)) return;
+  const writable=state.projects.filter(project=>canWriteLog(project.id));
+  const preferred=record?.project ?? task?.project ?? (logFilter.project||projectId);
+  const project=writable.find(project=>project.id===preferred) ?? writable[0];
+  if (!project) {flash("請先建立專案。");return;}
+  const fields=logFields.map(([key,label,max])=>{
+    const value=record?.[key] ?? (key==="date"?dateKey():key==="title"?task?.title:"");
+    const required=["title","date","activity"].includes(key)?"required":"";
+    if (max===0) return `<label>${label}<input name="${key}" type="date" value="${esc(value)}" ${required}></label>`;
+    return `<label>${label}${max>200?`<textarea name="${key}" maxlength="${max}" rows="2" ${required}>${esc(value)}</textarea>`:
+      `<input name="${key}" value="${esc(value)}" maxlength="${max}" ${required}>`}</label>`;
+  }).join("");
+  const retained=(record?.media??[]).map(file=>`<label class="inline-label"><input type="checkbox" name="retained" value="${esc(file.id)}" checked> 保留 ${esc(file.name)}</label>`).join("");
+  modal(record?"編輯工作紀錄":"新增工作紀錄",formBody(`<input type="hidden" name="id" value="${esc(record?.id)}">
+    <input type="hidden" name="fixedProject" value="${record||task?esc(project.id):""}">
+    <label>專案<select name="logProject" ${record||task?"disabled":""}>${options(writable.map(p=>[p.id,p.title]),project.id)}</select></label>
+    <label>關聯工作<select name="logTask"><option value="">專案紀錄</option>${options(state.tasks.filter(t=>t.project===project.id).map(t=>[t.id,t.title]),record?.task ?? task?.id)}</select></label>
+    ${fields}${retained}<label>圖片、GIF 或影片<input type="file" name="media" multiple accept="${mediaTypes.join(",")}"></label>
+    <p class="muted">每檔最多 20 MB，每筆最多 12 個附件。</p>`,"儲存紀錄","worklog"));
+}
+
+function membersPage() {
+  const members=Object.entries(state.members);
+  const actor=state.members[role];
+  const manage=canManageGroups(actor);
+  const memberSummary=(id,member)=>`<article class="event">
+    <strong>${memberName(id)}</strong> <span class="pill">${esc(displayAccess(member))}</span>
+    <small>${member.active?"啟用":"停權"} · ${state.teams.filter(team=>Object.hasOwn(member.teams??{},team.id))
+      .map(team=>esc(team.name)+" "+teamLabels[member.teams[team.id]]).join("、")||"尚無小組"}</small>
+    ${memberEditable(state,role,member)&&(seniorManager(actor)||id!==role) ?
+      button("編輯會員","member-edit",`data-id="${esc(id)}"`) : ""}
+  </article>`;
+  return `<div class="page-title"><div><h1>成員與小組</h1><p>查看帳號角色與小組歸屬。</p></div></div>
+    <div class="columns"><section class="panel"><div class="section-head"><h2>會員角色</h2>
+       ${seniorManager(actor)?button("設定會員","member-new","",true):""}</div>
+       ${members.map(([id,member])=>memberSummary(id,member)).join("")}</section>
+    <section class="panel"><div class="section-head"><h2>小組</h2>${manage?button("新增小組","team-new"):""}</div>
+      ${state.teams.map(team=>{
+        const group=members.filter(([,member])=>Object.hasOwn(member.teams??{},team.id));
+        return `<article class="event"><strong>${esc(team.name)}</strong>
+          ${group.map(([id,member])=>`<div class="manager-actions"><small>${memberName(id)}（${teamLabels[member.teams[team.id]]}）</small>
+            ${canManageTeam(actor,team.id)&&memberEditable(state,role,member)&&(seniorManager(actor)||id!==role)?
+              button("編輯組員","member-edit",`data-id="${esc(id)}" data-team="${esc(team.id)}"`):""}</div>`).join("")||"<small>尚無組員</small>"}
+          ${canManageTeam(actor,team.id)?button("加入組員","member-new",`data-id="${esc(team.id)}"`):""}</article>`;
+      }).join("")}</section></div>`;
+}
+
+function memberEditor({id="",team=""}={}) {
+  const actor=state.members[role];
+  const current=state.members[id];
+  const global=seniorManager(actor);
+  const admin=isAdmin(state,role);
+  if (!canManageGroups(actor) || (id && !current) ||
+      (current && (!memberEditable(state,role,current) || (!global && id===role))) ||
+      (team && !canManageTeam(actor,team))) return;
+  const teams=state.teams.filter(item=>canManageTeam(actor,item.id));
+  const membership=teams.filter(item=>Object.hasOwn(current?.teams??{},item.id));
+  const selected=team || membership[0]?.id || (!global ? teams[0]?.id : "") || "";
+  const suggested=membership.find(item=>item.id===selected);
+  const roleChoices=admin?Object.entries(accessLabels):[["member","組員"]];
+  modal(id?"編輯會員":team?"加入組員":"設定會員",formBody(`
+    <input type="hidden" name="id" value="${esc(id)}">
+    ${current?`<p class="muted">會員　${esc(current.name)}</p>`:
+      '<label>Google 電子信箱<input name="email" type="email" maxlength="240" required></label>'}
+    ${global?`<label>顯示名稱<input name="name" value="${esc(current?.name)}" maxlength="80" required></label>`:
+      '<p class="muted">依既有會員帳號調整小組，帳號名稱與啟用狀態由上級設定。</p>'}
+    <label>帳號角色<select name="access">${options(roleChoices,current?.access??"member")}</select></label>
+    <label>所屬小組<select name="team" ${!global?"required":""}><option value="">${global?"不調整小組":"選擇小組"}</option>${options(teams.map(item=>[item.id,item.name]),selected)}</select></label>
+    <label>原小組（轉組時選擇）<select name="from"><option value="">保留原有小組</option>${options(membership.map(item=>[item.id,item.name]))}</select></label>
+    <label>小組角色<select name="kind">${options([...Object.entries(teamLabels),["remove","移出所選小組"]],current?.teams?.[suggested?.id]??"member")}</select></label>
+    ${global?`<label class="inline-label"><input name="active" type="checkbox" ${current?.active!==false?"checked":""}> 啟用帳號</label>`:""}`
+    ,"儲存會員","members"));
+}
+
+function notice(next,recipients,task,message,at) {
+  for (const id of new Set(recipients)) next.notices.push({id:uid(),task,role:id,message,at});
+}
+
+async function saveSchedule(fields,next) {
+  const value=name=>String(fields.get(name)??"").trim();
+  const previous=taskById(value("id"));
+  const project=previous?.project ?? value("project");
+  if (!projectById(project) || !(previous ? plan(project) : canEditProject(project))) {
+    throw new Error("沒有操作此專案工作的權限。");
+  }
+  const owner=value("owner"),reviewer=value("reviewer"), members=assignable(project);
+  if (!members[owner]||!members[reviewer]||owner===reviewer) throw new Error("請安排兩個不同的本組成員擔任主責與審查人。");
+  const item={id:previous?.id??uid(),project,title:value("title"),deliverable:value("deliverable"),
+    owner,reviewer,collaborators:[...new Set(fields.getAll("collaborators"))].filter(id=>id!==owner),
+    start:value("start"),due:value("due"),after:value("after"),urgent:fields.has("urgent"),category:value("category")};
+  if (!item.title||!item.deliverable) throw new Error("請填寫名稱及交付成果。");
+  if (item.collaborators.some(id=>!members[id])) throw new Error("協作人員須為本組成員。");
+  if (item.start&&item.due&&item.due<item.start) throw new Error("截止日須在開始日當天或之後。");
+  const visited=new Set([item.id]);
+  let preceding=item.after;
+  while(preceding) {
+    const ancestor=taskById(preceding);
+    if(!ancestor||ancestor.project!==project||visited.has(preceding)) throw new Error("前置工作須在同專案且不能形成循環。");
+    visited.add(preceding);
+    preceding=ancestor.after;
+  }
+  const task={phase:"ready",links:[],...previous,...item};
+  const now=Date.now();
+  if (previous) {
+    next.tasks=next.tasks.map(old=>old.id===task.id?task:old);
+    next.events.push({id:uid(),task:task.id,actor:role,type:"scheduled",detail:"已調整工作及排程。",at:now});
+    notice(next,[owner,previous.owner,...item.collaborators,...(previous.collaborators??[])],task.id,`「${task.title}」的排程已調整。`,now);
+  } else {
+    next.tasks.push(task);
+    next.events.push({id:uid(),task:task.id,actor:role,type:"created",detail:task.deliverable,at:now});
+    if (status(task,next.tasks)==="ready") notice(next,[owner,...item.collaborators],task.id,`可以開始「${task.title}」。`,now);
+  }
+  await commit(next,{team:projectTeam(project),command:previous?"schedule":"tasks",payload:previous?item:{items:[item]}});
+  projectId=project;
+  if (["calendar","gantt"].includes(page())&&(item.start||item.due)) scheduleMonth=(item.start||item.due).slice(0,7);
+}
+
+async function saveWorkLog(fields,next) {
+  const value=name=>String(fields.get(name)??"").trim();
+  const previous=logById(value("id"));
+  if (previous && previous.author!==role && !isAdmin(state,role)) throw new Error("不能編輯這筆紀錄。");
+  const task=taskById(value("logTask"));
+  const fixedProject=previous?.project ?? (value("fixedProject")||value("logProject")||task?.project);
+  if (!projectById(fixedProject) || !canWriteLog(fixedProject) || (task && task.project!==fixedProject) || (value("logTask")&&!task)) throw new Error("請確認專案與關聯工作。");
+  const record=Object.fromEntries(logFields.map(([name])=>[name,value(name)]));
+  if (!record.title||!record.activity||!record.date) throw new Error("請填寫標題、作業日期及工作內容。");
+  const retained=new Set(fields.getAll("retained"));
+  const media=(previous?.media??[]).filter(file=>retained.has(file.id));
+  const files=fields.getAll("media").filter(file=>file.name);
+  if (files.length+media.length>12 || files.some(file=>file.size>20*1024*1024 || !mediaTypes.includes(file.type))) {
+    throw new Error("每筆最多 12 個附件，每檔最多 20 MB。請使用圖片、GIF、MP4 或 WebM。");
+  }
+  const team=projectTeam(fixedProject);
+  const uploaded=[];
+  try {
+    for (const file of files) {
+      const id=uid();
+      const path=team+"/"+role+"/"+id;
+      if (cloudEnabled) await saveMedia(path,file);
+      else await putLocalMedia(id,file);
+      uploaded.push({id,path,type:file.type,name:file.name.slice(0,240)});
+    }
+    const entry={...record,id:previous?.id??uid(),project:fixedProject,author:previous?.author??role,
+      task:task?.id??"",media:[...media,...uploaded],updatedAt:Date.now()};
+    next.workLogs=[...next.workLogs.filter(log=>log.id!==entry.id),entry];
+    await commit(next,{team,command:"log",payload:entry});
+  } catch(error) {
+    if (!cloudEnabled) await deleteLocalMedia(uploaded.map(file=>file.id)).catch(()=>{});
+    throw error;
+  }
+  if (!cloudEnabled) await deleteLocalMedia((previous?.media??[]).filter(file=>!retained.has(file.id)).map(file=>file.id)).catch(()=>{});
+  logFilter={project:fixedProject,date:"",author:""};
+  location.hash="worklogs";
+}
+
+async function previewMedia(recordId,attachmentId) {
+  const attachment=logById(recordId)?.media.find(file=>file.id===attachmentId);
+  const target=attachment&&document.getElementById("preview-"+attachment.id);
+  if (!target) return;
+  if (mediaUrls.has(attachment.id)) {
+    URL.revokeObjectURL(mediaUrls.get(attachment.id));mediaUrls.delete(attachment.id);
+    target.replaceChildren();return;
+  }
+  target.textContent="正在讀取附件。";
+  try {
+    const blob=await fetchAttachment(attachment);
+    if (!target.isConnected) return;
+    const url=URL.createObjectURL(blob);
+    mediaUrls.set(attachment.id,url);
+    const preview=document.createElement(attachment.type.startsWith("video/")?"video":"img");
+    preview.src=url;
+    if (preview.tagName==="VIDEO") {preview.controls=true;preview.playsInline=true;preview.preload="metadata";}
+    else preview.alt=attachment.name;
+    const link=document.createElement("a");
+    link.textContent="下載原檔";link.href=url;link.download=attachment.name;
+    target.replaceChildren(preview,link);
+  } catch(error) {target.textContent=error.message;}
+}
+
+function report() {
+  const since = Date.now()-7*86400000;
+  const records = sorted(state.events.filter(entry => entry.at >= since));
+  const lines = records.map(entry => {
+    const task = taskById(entry.task);
+    return `${formatTime(entry.at)} ｜ ${projectById(task.project).title} ｜ ${task.title} ｜ ${eventLabels[entry.type]} ｜ ${entry.detail}`;
+  });
+  const url = URL.createObjectURL(new Blob(["\uFEFF專案交接週報（最近七天）\n\n",lines.join("\n") || "本週沒有交接紀錄。"],{type:"text/plain;charset=utf-8"}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "專案交接週報.txt";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url),1000);
+}
+
+dialog.addEventListener("submit",async event => {
+  event.preventDefault();
+  const form=event.target;
+  const submit=form.querySelector('button[type="submit"]');
+  if (submit.disabled) return;
+  const fields=new FormData(form);
+  const value=name=>String(fields.get(name)??"").trim();
+  const next=structuredClone(state);
+  submit.disabled=true;
+  try {
+    switch(form.dataset.kind) {
+      case "action": {
+        const task=taskById(modalTaskId);
+        const payload={id:task.id,action:value("action"),value:value("value")};
+        const result=cloudEnabled?null:change(state,{...payload,role,uid});
+        await commit(result,{team:taskTeam(task),command:"action",payload});
+        break;
+      }
+      case "manage": {
+        const values=Object.fromEntries([...fields].map(([name,item])=>[name,item.trim()]));
+        const payload={id:value("id"),action:value("action"),value:values};
+        const decision=state.decisions.find(item=>item.id===payload.id);
+        const task=taskById(decision?.task??payload.id);
+        const result=cloudEnabled?null:manage(state,{...payload,role,uid});
+        await commit(result,{team:taskTeam(task),command:"manage",payload});
+        break;
+      }
+      case "project": {
+        const team=value("team");
+        if (!writeTeams().some(item=>item.id===team)||!value("title")||!value("goal")) throw new Error("請確認小組、專案名稱及目標。");
+        const project={id:uid(),team,title:value("title"),goal:value("goal")};
+        next.projects.push(project);
+        await commit(next,{team,command:"project",payload:project});
+        projectId=project.id;
+        break;
+      }
+      case "project-edit": {
+        const current=projectById(value("id"));
+        if (!current || !canEditProject(current.id)) throw new Error("沒有編輯這個專案的權限。");
+        const {id,team}=current;
+        const title=value("title"),goal=value("goal"),details=value("details");
+        if (!title || title.length>80 || !goal || goal.length>200 || details.length>2000) {
+          throw new Error("請確認專案名稱、交付目標及詳細說明的字數。");
+        }
+        const project={...current,title,goal,details};
+        next.projects=next.projects.map(item=>item.id===id?project:item);
+        await commit(next,{team,command:"project-details",payload:{id,title,goal,details},expected:Number(value("expected"))});
+        projectId=id;
+        break;
+      }
+      case "task": await saveSchedule(fields,next); break;
+      case "worklog": await saveWorkLog(fields,next); break;
+      case "team": {
+        if (!canCreateTeam()) throw new Error("沒有新增小組的權限。");
+        if (!value("name")) throw new Error("請輸入小組名稱。");
+        if (cloudEnabled) {await rpc("handoff_admin",{command:"team",payload:{name:value("name")}});await refreshCloud();}
+        else {createDemoTeam(next,role,value("name"),uid());save(next);}
+        break;
+      }
+      case "members": {
+        if (!canManageGroups(state.members[role])) throw new Error("沒有設定會員的權限。");
+        const payload={id:value("id"),email:value("email").toLowerCase(),name:value("name"),access:value("access"),
+          team:value("team"),kind:value("kind"),from:value("from"),active:fields.has("active")};
+        if (cloudEnabled) {await rpc("handoff_admin",{command:"account",payload});await refreshCloud();}
+        else {saveDemoMember(next,localState.members,role,payload,uid);save(next);}
+        break;
+      }
+      default: throw new Error("無法辨識表單。");
+    }
+    dialog.close();render();flash("已儲存。");
+  } catch(error) {
+    const target=form.querySelector(".form-error");
+    target.hidden=false;target.textContent=error.name==="QuotaExceededError"?"瀏覽器儲存空間不足。":error.message;
+  } finally {submit.disabled=false;}
+});
+
+document.addEventListener("click",async event => {
+  const control = event.target.closest("[data-command]");
+  if (!control) return;
+  const {command,id,action,link} = control.dataset;
+  switch(command) {
+    case "section": {
+      event.preventDefault();
+      const target = document.getElementById(id);
+      target.scrollIntoView({block:"start"});
+      target.focus({preventScroll:true});
+      break;
+    }
+    case "cloud-login":
+      try {
+        if (!cloud) await loadAccount();
+        if (!cloud) return;
+        const {error}=await cloud.auth.signInWithOAuth({provider:"google",options:{redirectTo:location.origin+location.pathname}});
+        if (error) throw error;
+      } catch(error) {flash(error.message);}
+      break;
+    case "cloud-logout":
+      try {const {error}=await cloud.auth.signOut();if(error) throw error;await loadAccount();}
+      catch(error) {flash(error.message);}
+      break;
+    case "cloud-refresh": await loadAccount(); break;
+    case "schedule-prev": scheduleMonth=yearMonthShift(scheduleMonth,-1);render();break;
+    case "schedule-next": scheduleMonth=yearMonthShift(scheduleMonth,1);render();break;
+    case "schedule-today": scheduleMonth=dateKey().slice(0,7);render();break;
+    case "schedule-urgent": newTask({urgent:true,date:control.dataset.date || dateKey()});break;
+    case "schedule-edit": newTask({task:taskById(id)});break;
+    case "log-new": logEditor({task:taskById(id)});break;
+    case "log-edit": logEditor({record:logById(id)});break;
+    case "log-media": await previewMedia(id,action);break;
+    case "log-export": {
+      const record=logById(id);
+      if (!record) break;
+      control.disabled=true;
+      try {await exportLog(record,{project:projectById(record.project).title,author:state.members[record.author]?.name??"記錄人",readMedia:fetchAttachment});}
+      catch(error) {flash(error.message);}
+      finally {control.disabled=false;}
+      break;
+    }
+    case "team-new":
+      if (canCreateTeam()) modal("新增小組",formBody('<label>小組名稱<input name="name" maxlength="80" required></label>',"建立小組","team"));
+      break;
+    case "member-new": memberEditor({team:id});break;
+    case "member-edit": memberEditor({id,team:control.dataset.team});break;
+    case "manage": managerDialog(id,action); break;
+    case "outline-mode":
+      outlineDraft().mode = id;
+      rememberOutline();
+      render();
+      $(`[data-command="outline-mode"][data-id="${id}"]`).focus();
+      break;
+    case "outline-recognize":
+      void recognizeScreenshot();
+      break;
+    case "outline-example":
+      outlineDraft().source = exampleOutline;
+      rememberOutline();
+      $("#outline-source").value = exampleOutline;
+      $("#outline-source").focus();
+      break;
+    case "outline-parse": {
+      const draft = outlineDraft();
+      try {
+        if (draft.source !== draft.parsed || !draft.entries.length) {
+          const members=Object.keys(assignable(projectId));
+          draft.entries = parseOutline(draft.source).map(entry=>({
+            ...entry,owner:members.includes(entry.owner)?entry.owner:members[0]??"",
+            reviewer:members.includes(entry.reviewer)?entry.reviewer:members[1]??""
+          }));
+          draft.parsed = draft.source;
+        }
+        draft.preview = true;
+        rememberOutline();
+        render();
+        $("#main h1").setAttribute("tabindex","-1");
+        $("#main h1").focus();
+      } catch(error) { outlineError(error); }
+      break;
+    }
+    case "outline-edit":
+      outlineDraft().preview = false;
+      rememberOutline();
+      render();
+      $("#outline-source").focus();
+      break;
+    case "outline-assign": {
+      const draft = outlineDraft();
+      const owner = $("#outline-batch-owner").value;
+      const reviewer = $("#outline-batch-reviewer").value;
+      if (owner === reviewer) {
+        outlineError(new Error("批次指定時，主責與審查人需為不同身分。"));
+        break;
+      }
+      for (const entry of draft.entries.filter(item => item.selected)) {
+        entry.owner = owner;
+        entry.reviewer = reviewer;
+      }
+      rememberOutline();
+      render();
+      $("#outline-batch-owner").value = owner;
+      $("#outline-batch-reviewer").value = reviewer;
+      $("#outline-batch-owner").focus();
+      break;
+    }
+    case "outline-start": {
+      try {
+        const result = startOutline(state,{project:projectId,entries:outlineDraft().entries,role,uid});
+        await commit(result.state,{team:projectTeam(projectId),command:"tasks",payload:{
+          items:result.state.tasks.filter(task=>!taskById(task.id))
+        }});
+        delete outlineDrafts[projectId];
+        const screenshot = screenshotOf(projectId);
+        if (screenshot?.url) URL.revokeObjectURL(screenshot.url);
+        screenshots.delete(projectId);
+        rememberOutline();
+        location.hash = "project";
+        flash(`已建立 ${result.created} 項工作，${result.ready} 項可立即開始。`);
+      } catch(error) { outlineError(error); }
+      break;
+    }
+    case "metric": metric = metric === id ? "" : id; render(); break;
+    case "project":
+      if (!projectById(id)) break;
+      projectId=id;
+      rememberOutline();
+      if (location.hash==="#project") {
+        render();
+        document.querySelector('.project-choice[aria-current="true"]')?.focus({preventScroll:true});
+      } else location.hash="project";
+      break;
+    case "project-edit": editProject(projectById(id)); break;
+    case "detail": details(taskById(id)); break;
+    case "action": actionDialog(taskById(id),action); break;
+    case "close": dialog.close(); break;
+    case "export": report(); break;
+    case "new-task": newTask(); break;
+    case "new-project": newProject(); break;
+    case "sample": {
+      const input = dialog.querySelector("[name=value]");
+      input.value = link;
+      input.focus();
+      break;
+    }
+    case "notice":
+    case "read-all": {
+      const next = structuredClone(state);
+      const entries = next.notices.filter(notice => notice.role === role && (command === "read-all" || notice.id === id));
+      entries.forEach(entry => entry.read = true);
+      try {
+        if (cloudEnabled) {
+          for (const team of new Set(entries.map(entry=>taskTeam(taskById(entry.task))).filter(Boolean))) {
+            await cloudWrite(team,"read",{id:command==="notice"?id:null});
+          }
+        } else save(next);
+      } catch(error) {flash(error.message);}
+      render();
+      if (command === "notice" && entries.length) details(taskById(entries[0].task));
+      break;
+    }
+  }
+});
+
+document.addEventListener("input", event => {
+  const field = event.target;
+  if (field.id === "outline-source") {
+    outlineDraft().source = field.value;
+    rememberOutline();
+  }
+  if (field.dataset.outlineField) {
+    const draft = outlineDraft();
+    const row = field.closest("[data-outline-row]");
+    const entry = draft.entries.find(item => item.id === row.dataset.outlineRow);
+    entry[field.dataset.outlineField] = field.value;
+    if (field.dataset.outlineField === "after") refreshOutlineReadiness(draft);
+    if (field.dataset.outlineField === "title") {
+      for (const option of document.querySelectorAll(`select[data-outline-field="after"] option[value="${entry.id}"]`)) {
+        option.textContent = entry.title || entry.heading;
+      }
+    }
+    rememberOutline();
+  }
+});
+
+document.addEventListener("change",event => {
+  if (event.target.id === "outline-image") {
+    chooseScreenshot(event.target.files[0]);
+  }
+  if (event.target.id === "outline-ignore-last") {
+    outlineDraft().omitLast = event.target.checked;
+    rememberOutline();
+  }
+  if (event.target.dataset.outlineSelect) {
+    const id = event.target.dataset.outlineSelect;
+    const draft = outlineDraft();
+    draft.entries.find(entry => entry.id === id).selected = event.target.checked;
+    rememberOutline();
+    render();
+    $(`[data-outline-select="${id}"]`).focus({preventScroll:true});
+  }
+  const target=event.target;
+  const form=target.closest("form");
+  if (form?.dataset.kind==="task") {
+    if (target.name==="project") updateTaskProject(form);
+    else updateConflicts(form);
+  }
+  if (form?.dataset.kind==="worklog" && target.name==="logProject") {
+    form.elements.logTask.innerHTML='<option value="">專案紀錄</option>'+options(state.tasks.filter(t=>t.project===target.value).map(t=>[t.id,t.title]));
+  }
+  const filters={"schedule-project":[scheduleFilter,"project"],"schedule-owner":[scheduleFilter,"owner"],
+    "schedule-urgent-filter":[scheduleFilter,"urgent"],"log-project":[logFilter,"project"],"log-date":[logFilter,"date"],"log-author":[logFilter,"author"]};
+  if (filters[target.id]) {
+    const [filter,key]=filters[target.id];filter[key]=target.type==="checkbox"?target.checked:target.value;render();
+  }
+  if (event.target.id === "role") {
+    if(dialog.open) dialog.close();
+    role = event.target.value;
+    state=scopeDemo(localState,role);
+    projectId=state.projects.some(project=>project.id===projectId)?projectId:state.projects[0]?.id??"";
+    scheduleFilter={project:"",owner:"",urgent:false};
+    logFilter={project:"",date:"",author:""};
+    metric = "";
+    render();
+    if (page() === "notifications") flash(`已切換到${memberName(role)}的通知`);
+  }
+});
+window.addEventListener("hashchange",() => {
+  metric = "";
+  if (dialog.open) dialog.close();
+  if (page() === "outline") rememberOutline();
+  render();
+  window.scrollTo(0,0);
+});
+window.addEventListener("storage", event => {
+  if (event.key !== key || !event.newValue) return;
+  if (cloudEnabled || dialog.open) return;
+  try {localState=demoWorkspace(JSON.parse(event.newValue),dateKey());state=scopeDemo(localState,role);render();}
+  catch {}
+});
+render();
+if(cloudEnabled) void loadAccount();
