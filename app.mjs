@@ -250,7 +250,8 @@ function taskSection(title,tasks) {
 }
 
 function timeline(project,brief = false, projectTasks = null) {
-  const tasks = projectTasks ?? state.tasks.filter(task => task.project === project.id);
+  const tasks = projectTasks ?? 
+    state.tasks.filter(task => task.project === project.id);
   const done = tasks.filter(task => task.phase === "done").length;
   return `<section class="panel"><div class="section-head"><h2>${brief ? esc(project.title) : "工作順序"}</h2><span class="pill">${done} / ${tasks.length} 已確認</span></div>
   ${brief ? `<p class="muted">${esc(project.goal)}</p>` : ""}
@@ -349,12 +350,16 @@ function managerPage() {
 }
 
 function projectPage() {
-  const project=projectById(projectId);
+  const project = projectById(projectId);
+  const projectTasks = state.tasks.filter(task => task.project === projectId);
+
   const isPresentationOrUrgent = task =>
-  task.category === "presentation" || task.urgent === true;
+    task.category === "presentation" || task.urgent === true;
+
   const regularTasks = projectTasks.filter(task => !isPresentationOrUrgent(task));
   const separateTasks = projectTasks.filter(isPresentationOrUrgent);
-  const groups=new Map();
+
+  const groups = new Map();
   for (const item of state.projects) {
     if (!groups.has(item.team)) groups.set(item.team,[]);
     groups.get(item.team).push(item);
@@ -376,13 +381,31 @@ function projectPage() {
       ${plan(project.id) ? `<a class="button" href="#outline">${icon("outline")} 從心智圖建立工作</a>` : ""}
       ${button(icon("plus")+" 新增工作","new-task","",true)}</div>` : ""}
   </article>`:'<section class="panel empty">目前沒有已授權的專案。</section>';
-  return `${heading}<div class="project-layout">
-    <aside class="panel project-rail"><div class="section-head"><h2>專案清單</h2><span class="pill">${state.projects.length} 個</span></div>
-    <nav aria-label="專案清單">${rail || '<p class="empty">尚無專案。</p>'}</nav></aside>
-    <div class="stack project-body">${summary}
-    ${project ? `<div class="columns project-work">${project ? `<div class="columns project-work">${timeline(project, false, regularTasks)}<div>${taskSection("工作明細", regularTasks)}</div>${taskSection("臨時任務", separateTasks)}` : ""  </div>}
-    </div>
-  </div>`;
+  return `${heading}
+    <div class="project-layout">
+      <aside class="panel project-rail">
+        <div class="section-head">
+          <h2>專案清單</h2>
+          <span class="pill">${state.projects.length} 個</span>
+        </div>
+        <nav aria-label="專案清單">
+          ${rail || '<p class="empty">尚無專案。</p>'}
+        </nav>
+      </aside>
+
+      <div class="stack project-body">
+        ${summary}
+
+        ${project ? `
+          <div class="columns project-work">
+            ${timeline(project, false, regularTasks)}
+            <div>${taskSection("工作明細", regularTasks)}</div>
+          </div>
+
+          ${taskSection("簡報與臨時插單", separateTasks)}
+        ` : ""}
+      </div>
+    </div>`;
 }
 
 function outlinePage() {
