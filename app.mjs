@@ -112,6 +112,13 @@ async function cloudWrite(team,command,payload,expected=versions.get(team)) {
   try {
     try {
       if (command==="project-details") await rpc("handoff_update_project",{team_id:team,expected,payload});
+      else if (command === "project-delete") {
+        await rpc("handoff_delete_empty_project", {
+          team_id: team,
+          expected,
+          payload
+        });
+      }
       else await rpc("handoff_write",{team_id:team,expected,command,payload});
     }
     catch(error) {
@@ -382,7 +389,15 @@ function projectPage() {
   const heading=`<div class="page-title"><div><h1>專案流程</h1><p>查看專案細節、交付順序與進度。</p></div>${writeTeams().length ? button(icon("plus")+" 新增專案","new-project") : ""}</div>`;
   const summary=project?`<article class="panel project-summary">
     <div class="section-head"><div><p class="muted">${esc(state.teams.find(team=>team.id===project.team)?.name ?? "專案")}</p><h2>${esc(project.title)}</h2></div>
-      ${canEditProject(project.id)?button("編輯專案","project-edit",`data-id="${esc(project.id)}"`):""}</div>
+      <div class="manager-actions">
+        ${canEditProject(project.id)
+          ? button("編輯專案", "project-edit", `data-id="${esc(project.id)}"`)
+          : ""}
+        ${cloudEnabled && isAdmin(state, role)
+          ? button("刪除專案", "project-delete", `data-id="${esc(project.id)}"`)
+          : ""}
+      </div></div>
+
     <dl class="project-facts">
       <div><dt>交付目標</dt><dd>${esc(project.goal || "—")}</dd></div>
       ${project.details ? `<div><dt>詳細說明</dt><dd>${esc(project.details)}</dd></div>` : ""}
@@ -1088,7 +1103,7 @@ document.addEventListener("click",async event => {
         memberEditor({email: control.dataset.email});
       }
       break;
-      
+
     case "member-edit": memberEditor({id,team:control.dataset.team});break;
     case "manage": managerDialog(id,action); break;
     case "outline-mode":
@@ -1177,6 +1192,39 @@ document.addEventListener("click",async event => {
       } else location.hash="project";
       break;
     case "project-edit": editProject(projectById(id)); break;
+    case "project-delete": {
+      const project = projectById(id);
+      if (!project || !cloudEnabled || !isAdmin(state, role)) break;
+
+      if (state.tasks.some(task => task.project === id) ||
+          state.workLogs.some(record => record.project === id)) {
+        flash("此專案已有工作或工作紀錄，無法刪除。");
+        break;
+      }
+
+      const expected = versions.get(project.team);
+      if (!Number.isInteger(expected)) {
+        flash("請先重新整理工作台，再試一次。");
+        break;
+      }
+
+      if (!window.confirm(`確定要刪除「${project.title}」？刪除後無法復原。`)) {
+        break;
+      }
+
+      try {
+        await cloudWrite(project.team, "project-delete", { id }, expected);
+        if (scheduleFilter.project === id) scheduleFilter.project = "";
+        if (logFilter.project === id) logFilter.project = "";
+        render();
+        if (!projectById(id)) flash("專案已刪除。");
+      } catch (error) {
+        render();
+        flash(error.message);
+      }
+      break;
+    }
+
     case "detail": details(taskById(id)); break;
     case "action": actionDialog(taskById(id),action); break;
     case "close": dialog.close(); break;
