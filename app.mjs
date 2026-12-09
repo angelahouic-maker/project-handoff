@@ -61,11 +61,21 @@ let refreshGeneration=0;
 
 async function refreshCloud() {
   const generation=++refreshGeneration;
-  const data=await rpc("handoff_read");
-  if (generation!==refreshGeneration) return;
-  const next=noState();
-  role=data.actor;
-  next.members=data.members;
+  const data = await rpc("handoff_read");
+  const next = noState();
+  next.members = data.members;
+
+  if (isAdmin(next, data.actor)) {
+    try {
+      next.pendingAccounts = await rpc("handoff_pending_google_accounts");
+    } catch (error) {
+      next.pendingAccountsError = error.message;
+    }
+  }
+
+  if (generation !== refreshGeneration) return;
+  role = data.actor;
+
   next.teams=data.teams;
   versions.clear();
   for (const snapshot of data.snapshots) {
@@ -780,7 +790,19 @@ function membersPage() {
   return `<div class="page-title"><div><h1>成員與小組</h1><p>查看帳號角色與小組歸屬。</p></div></div>
     <div class="columns"><section class="panel"><div class="section-head"><h2>會員角色</h2>
        ${seniorManager(actor)?button("設定會員","member-new","",true):""}</div>
-       ${members.map(([id,member])=>memberSummary(id,member)).join("")}</section>
+       ${members.map(([id,member])=>memberSummary(id,member)).join("")}
+       ${cloudEnabled && isAdmin(state, role) ? `
+        <h3>待開通帳號</h3>
+        ${state.pendingAccountsError
+          ? `<p class="muted">讀取失敗：${esc(state.pendingAccountsError)}</p>`
+          : (state.pendingAccounts ?? []).map(({email}) => `
+            <article class="event">
+              <strong>${esc(email)}</strong>
+              ${button("開通會員", "member-pending", `data-email="${esc(email)}"`)}
+            </article>
+          `).join("") || '<p class="muted">目前沒有待開通的 Google 帳號。</p>'}
+      ` : ""}
+      </section>
     <section class="panel"><div class="section-head"><h2>小組</h2>${manage?button("新增小組","team-new"):""}</div>
       ${state.teams.map(team=>{
         const group=members.filter(([,member])=>Object.hasOwn(member.teams??{},team.id));
@@ -792,7 +814,7 @@ function membersPage() {
       }).join("")}</section></div>`;
 }
 
-function memberEditor({id="",team=""}={}) {
+function memberEditor({id="",team="",email=""}={}) {
   const actor=state.members[role];
   const current=state.members[id];
   const global=seniorManager(actor);
@@ -808,7 +830,7 @@ function memberEditor({id="",team=""}={}) {
   modal(id?"編輯會員":team?"加入組員":"設定會員",formBody(`
     <input type="hidden" name="id" value="${esc(id)}">
     ${current?`<p class="muted">會員　${esc(current.name)}</p>`:
-      '<label>Google 電子信箱<input name="email" type="email" maxlength="240" required></label>'}
+      `<label>Google 電子信箱<input name="email" type="email" maxlength="240" value="${esc(email)}" ${email ? "readonly" : ""} required></label>`}
     ${global?`<label>顯示名稱<input name="name" value="${esc(current?.name)}" maxlength="80" required></label>`:
       '<p class="muted">依既有會員帳號調整小組，帳號名稱與啟用狀態由上級設定。</p>'}
     <label>帳號角色<select name="access">${options(roleChoices,current?.access??"member")}</select></label>
@@ -1061,6 +1083,12 @@ document.addEventListener("click",async event => {
       if (canCreateTeam()) modal("新增小組",formBody('<label>小組名稱<input name="name" maxlength="80" required></label>',"建立小組","team"));
       break;
     case "member-new": memberEditor({team:id});break;
+    case "member-pending":
+      if (cloudEnabled && isAdmin(state, role)) {
+        memberEditor({email: control.dataset.email});
+      }
+      break;
+      
     case "member-edit": memberEditor({id,team:control.dataset.team});break;
     case "manage": managerDialog(id,action); break;
     case "outline-mode":
