@@ -217,7 +217,7 @@ let modalTaskId = null;
 let toastTimer;
 const dialog = $("#dialog");
 const actionText = {submit:"交付成果",block:"需要協助",approve:"核可成果",revise:"退回修改",resolve:"解除卡關"};
-const pages = {manager:"主管總覽",inbox:"待處理",project:"專案流程",outline:"從心智圖建立工作",calendar:"團隊行事曆",gantt:"甘特圖",worklogs:"工作紀錄簿",members:"成員與小組",log:"交付紀錄",notifications:"站內通知",profile: "我的資料"};
+const pages = {manager:"主管總覽",inbox:"待處理",project:"專案流程",outline:"從心智圖建立工作",calendar:"團隊行事曆",gantt:"甘特圖",worklogs:"工作紀錄簿",members:"成員與小組",log:"交付紀錄",notifications:"站內通知",profile:"我的資料"};
 const timestamp = new Intl.DateTimeFormat("zh-TW",{timeZone:"Asia/Taipei",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 const formatTime = value => timestamp.format(value);
 const taskById = id => state.tasks.find(task => task.id === id);
@@ -844,6 +844,7 @@ function profilePage() {
     </div>`;
 }
 
+profilePage()
 function membersPage() {
   const members=Object.entries(state.members);
   const actor=state.members[role];
