@@ -557,7 +557,7 @@ function render() {
     ${signedIn?button("重新整理","cloud-refresh")+button("登出","cloud-logout"):button("Google 登入","cloud-login","",true)}`:
     `<label class="role">示範身分 <select id="role" aria-label="示範身分">${Object.entries(localState.members).map(([id,p])=>`<option value="${esc(id)}" ${id===role?"selected":""}>${esc(p.name==="主管"&&p.access==="manager"?"第一級主管":p.name)}</option>`).join("")}</select></label>`;
   const nav=["inbox",...(seesOverview(state,role)?["manager"]:[]),"project","calendar","gantt","worklogs","log","profile",...(membersPageAllowed(state.members[role])?["members"]:[])];
-  $("#navigation").innerHTML = nav.map(name => `<a class="nav-link" href="#${name}" ${current === name || (name === "project" && current === "outline") ? 'aria-current="page"' : ""}>${icon(name === "worklogs" ? "log" : name === "profile" ? "members" : name)}{pages[name]}</a>`).join("");
+  $("#navigation").innerHTML = nav.map(name => `<a class="nav-link" href="#${name}" ${current === name || (name === "project" && current === "outline") ? 'aria-current="page"' : ""}>${icon(name === "worklogs" ? "log" : name === "profile" ? "members" : name)}${pages[name]}</a>`).join("");
   const unread = state.notices.filter(notice => notice.role === role && !notice.read).length;
   $("#bell").innerHTML = icon("bell")+(unread ? `<b>${unread}</b>` : "");
   $("#bell").setAttribute("aria-label",unread ? `站內通知，${unread} 則未讀` : "站內通知");
@@ -844,7 +844,6 @@ function profilePage() {
     </div>`;
 }
 
-profilePage()
 function membersPage() {
   const members=Object.entries(state.members);
   const actor=state.members[role];
