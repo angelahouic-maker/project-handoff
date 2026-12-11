@@ -65,6 +65,14 @@ async function refreshCloud() {
   const next = noState();
   next.members = data.members;
 
+  if (next.members[data.actor]?.active) {
+    try {
+      next.myUnit = await rpc("handoff_my_unit");
+    } catch {
+      next.myUnitError = true;
+    }
+  }
+
   if (isAdmin(next, data.actor)) {
     try {
       next.pendingAccounts = await rpc("handoff_pending_google_accounts");
@@ -209,7 +217,7 @@ let modalTaskId = null;
 let toastTimer;
 const dialog = $("#dialog");
 const actionText = {submit:"交付成果",block:"需要協助",approve:"核可成果",revise:"退回修改",resolve:"解除卡關"};
-const pages = {manager:"主管總覽",inbox:"待處理",project:"專案流程",outline:"從心智圖建立工作",calendar:"團隊行事曆",gantt:"甘特圖",worklogs:"工作紀錄簿",members:"成員與小組",log:"交付紀錄",notifications:"站內通知"};
+const pages = {manager:"主管總覽",inbox:"待處理",project:"專案流程",outline:"從心智圖建立工作",calendar:"團隊行事曆",gantt:"甘特圖",worklogs:"工作紀錄簿",members:"成員與小組",log:"交付紀錄",notifications:"站內通知",profile: "我的資料"};
 const timestamp = new Intl.DateTimeFormat("zh-TW",{timeZone:"Asia/Taipei",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 const formatTime = value => timestamp.format(value);
 const taskById = id => state.tasks.find(task => task.id === id);
@@ -294,7 +302,7 @@ function inbox() {
     {id:"blocked",title:"需要協助",icon:"alert",tasks:blocked},
     {id:"review",title:"待我審查",icon:"check",tasks:review}
   ];
-  return `<section class="hero"><div><small>${memberName(role)}的工作空間</small><h1>待處理工作</h1><p>交付成果、處理卡關，接續下一項工作。</p></div><a class="button" href="#project">${icon("project")} 查看專案</a></section>
+  return `<section class="hero"><div><small>${memberName(role)}的工作空間</small><h1>待處理工作</h1><p>交付成果、處理卡關，接續下一項工作。</p></div><div class="stack"><time class="manager-date" datetime="${dateKey()}">${dateKey().replaceAll("-", " / ")}</time><a class="button" href="#project">${icon("project")} 查看專案</a></div></section>
   <div class="metrics">${groups.map(group => `<button class="metric" type="button" data-command="metric" data-id="${group.id}" aria-pressed="${metric === group.id}"><span class="metric-icon">${icon(group.icon)}</span><span><strong>${group.tasks.length}</strong><small>${group.title}</small></span></button>`).join("")}</div>
   <div class="columns"><div class="stack">${groups.filter(group => !metric || metric === group.id).map(group => taskSection(group.title,group.tasks)).join("")}${!metric && coordination.length ? taskSection("待我協調",coordination) : ""}</div>
   <div class="stack">${projectId ? timeline(projectById(projectId),true) : '<p class="panel empty">目前沒有已授權的專案。</p>'}<section class="panel"><div class="section-head"><h2>近期交接</h2><a class="text-button" href="#log">全部紀錄</a></div>${sorted(state.events).slice(0,3).map(eventRow).join("")}</section></div></div>`;
@@ -549,7 +557,7 @@ function render() {
     ${signedIn?button("重新整理","cloud-refresh")+button("登出","cloud-logout"):button("Google 登入","cloud-login","",true)}`:
     `<label class="role">示範身分 <select id="role" aria-label="示範身分">${Object.entries(localState.members).map(([id,p])=>`<option value="${esc(id)}" ${id===role?"selected":""}>${esc(p.name==="主管"&&p.access==="manager"?"第一級主管":p.name)}</option>`).join("")}</select></label>`;
   const nav=["inbox",...(seesOverview(state,role)?["manager"]:[]),"project","calendar","gantt","worklogs","log",...(membersPageAllowed(state.members[role])?["members"]:[])];
-  $("#navigation").innerHTML = nav.map(name => `<a class="nav-link" href="#${name}" ${current === name || (name === "project" && current === "outline") ? 'aria-current="page"' : ""}>${icon(name==="worklogs"?"log":name)}${pages[name]}</a>`).join("");
+  $("#navigation").innerHTML = nav.map(name => `<a class="nav-link" href="#${name}" ${current === name || (name === "project" && current === "outline") ? 'aria-current="page"' : ""}>${icon(name === "worklogs" ? "log" : name === "profile" ? "members" : name)}{pages[name]}</a>`).join("");
   const unread = state.notices.filter(notice => notice.role === role && !notice.read).length;
   $("#bell").innerHTML = icon("bell")+(unread ? `<b>${unread}</b>` : "");
   $("#bell").setAttribute("aria-label",unread ? `站內通知，${unread} 則未讀` : "站內通知");
@@ -559,7 +567,7 @@ function render() {
     $("#main").innerHTML=`<section class="panel"><h1>會員登入</h1><p>${esc(authMessage)}</p></section>`;
     return;
   }
-  const views={inbox,manager:managerPage,project:projectPage,outline:outlinePage,log:logPage,notifications,
+  const views={inbox,manager:managerPage,project:projectPage,outline:outlinePage,log:logPage,notifications,profile: profilePage,
     calendar:()=>schedulePage("calendar"),gantt:()=>schedulePage("gantt"),worklogs:workLogPage,members:membersPage};
   $("#main").innerHTML=views[current]();
 }
@@ -789,6 +797,51 @@ function logEditor({record,task}={}) {
     <label>關聯工作<select name="logTask"><option value="">專案紀錄</option>${options(state.tasks.filter(t=>t.project===project.id).map(t=>[t.id,t.title]),record?.task ?? task?.id)}</select></label>
     ${fields}${retained}<label>圖片、GIF 或影片<input type="file" name="media" multiple accept="${mediaTypes.join(",")}"></label>
     <p class="muted">每檔最多 20 MB，每筆最多 12 個附件。</p>`,"儲存紀錄","worklog"));
+}
+
+function profilePage() {
+  const me = state.members[role];
+  const myMemberships = me?.teams ?? {};
+  const myTeams = state.teams.filter(
+    team => Object.hasOwn(myMemberships, team.id)
+  );
+
+  const unit = state.myUnitError
+    ? "讀取失敗，請重新整理"
+    : state.myUnit || "尚未設定";
+
+  const teamSections = myTeams.map(team => {
+    const members = Object.values(state.members).filter(
+      member => member.active && Object.hasOwn(member.teams ?? {}, team.id)
+    );
+
+    return `<section class="panel">
+      <div class="section-head">
+        <h2>${esc(team.name)}</h2>
+        <span class="pill">${members.length} 人</span>
+      </div>
+      ${members.map(member => `<article class="event">
+        <strong>${esc(member.name)}</strong>
+        <small>${esc(teamLabels[member.teams[team.id]])}</small>
+      </article>`).join("")}
+    </section>`;
+  }).join("");
+
+  return `<div class="page-title"><div><h1>我的資料</h1></div></div>
+    <div class="stack">
+      <section class="panel">
+        <h2>個人資訊</h2>
+        <dl class="project-facts">
+          <div><dt>姓名</dt><dd>${esc(me?.name || "尚未設定")}</dd></div>
+          <div><dt>單位</dt><dd>${esc(unit)}</dd></div>
+          <div><dt>組別</dt><dd>${esc(
+            myTeams.map(team => team.name).join("、") || "尚未分組"
+          )}</dd></div>
+        </dl>
+      </section>
+      <h2>我的小組成員</h2>
+      ${teamSections || '<p class="panel empty">目前尚未加入任何小組。</p>'}
+    </div>`;
 }
 
 function membersPage() {
