@@ -1,3 +1,4 @@
+import {canViewFunding,openProjectFunding,saveProjectFunding} from "./project-funding.mjs";
 import {membersPageAllowed,memberEditable,createDemoTeam,saveDemoMember} from "./membership.mjs";
 import {addDays,yearMonthShift,renderSchedule,overlaps,categories} from "./calendar.mjs";
 import {accessLabels,teamLabels,organizationWide,seniorManager,canManageTeam,canManageGroups,displayAccess,canPlan,seesOverview,isAdmin,roster,demoWorkspace,scopeDemo,mergeDemo} from "./team.mjs";
@@ -398,6 +399,9 @@ function projectPage() {
   const summary=project?`<article class="panel project-summary">
     <div class="section-head"><div><p class="muted">${esc(state.teams.find(team=>team.id===project.team)?.name ?? "專案")}</p><h2>${esc(project.title)}</h2></div>
       <div class="manager-actions">
+        ${cloudEnabled && canViewFunding(project, state.members[role])
+          ? button("專案經費", "project-funding", `data-id="${esc(project.id)}"`)
+          : ""}
         ${canEditProject(project.id)
           ? button("編輯專案", "project-edit", `data-id="${esc(project.id)}"`)
           : ""}
@@ -1079,6 +1083,9 @@ dialog.addEventListener("submit",async event => {
         projectId=id;
         break;
       }
+      case "project-funding":
+        await saveProjectFunding(form, projectById(value("id")), rpc);
+        break;
       case "task": await saveSchedule(fields,next); break;
       case "worklog": await saveWorkLog(fields,next); break;
       case "team": {
@@ -1245,6 +1252,22 @@ document.addEventListener("click",async event => {
       } else location.hash="project";
       break;
     case "project-edit": editProject(projectById(id)); break;
+      case "project-funding": {
+      const project = projectById(id);
+      if (!cloudEnabled || !canViewFunding(project, state.members[role])) break;
+      
+      control.disabled = true;
+      try {
+        await openProjectFunding(project, isAdmin(state, role), {
+          rpc, modal, formBody, dialog, esc
+        });
+      } catch (error) {
+        flash(error.message);
+      } finally {
+        control.disabled = false;
+      }
+      break;
+    }
     case "project-delete": {
       const project = projectById(id);
       if (!project || !cloudEnabled || !isAdmin(state, role)) break;
