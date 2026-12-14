@@ -37,6 +37,7 @@ let cloud;
 let role = cloudEnabled ? "" : "lead";
 let authMessage = cloudEnabled ? "正在檢查登入狀態。" : "";
 let signedIn = false;
+let loginSessionUser = null;
 let writing = false;
 const versions=new Map();
 if (!cloudEnabled) {
@@ -121,6 +122,7 @@ async function loadAccount() {
     const {data,error}=await cloud.auth.getSession();
     if (error) throw error;
     signedIn=Boolean(data.session);
+    loginSessionUser = data.session?.user ?? null;
     if (signedIn) await refreshCloud();
     else {
       refreshGeneration++;
@@ -863,6 +865,14 @@ function profilePage() {
         <h2>個人資訊</h2>
         <dl class="project-facts">
           <div><dt>姓名</dt><dd>${esc(me?.name || "尚未設定")}</dd></div>
+          ${cloudEnabled ? `
+            <div>
+              <dt>登入 Email</dt>
+              <dd>${esc(
+                (loginSessionUser?.id === role ? loginSessionUser?.email : "") || "未提供"
+              )}</dd>
+            </div>
+          ` : ""}
           <div><dt>單位</dt><dd>${esc(unit)}</dd></div>
           <div><dt>組別</dt><dd>${esc(
             myTeams.map(team => team.name).join("、") || "尚未分組"
