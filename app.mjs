@@ -880,8 +880,7 @@ function membersPage() {
   const manage=canManageGroups(actor);
   const memberSummary=(id,member)=>`<article class="event">
     <strong>${memberName(id)}</strong> <span class="pill">${esc(displayAccess(member))}</span>
-    ${cloudEnabled && isAdmin(state, role) && 
-    state.memberEmails?.[id]
+    ${cloudEnabled && isAdmin(state, role) && state.memberEmails?.[id]
       ? `<small>登入 Email：${esc(state.memberEmails[id])}
       </small>`
         : ""}
@@ -893,11 +892,9 @@ function membersPage() {
   return `<div class="page-title"><div><h1>成員與小組</h1><p>查看帳號角色與小組歸屬。</p></div></div>
     <div class="columns"><section class="panel"><div class="section-head"><h2>會員角色</h2>
        ${seniorManager(actor)?button("設定會員","member-new","",true):""}</div>
-       ${cloudEnabled && isAdmin(state, role) &&
-        state.memberEmailsError
-          ? `<p class="muted">會員 Email 讀取失敗：
-          ${esc(state.memberEmailsError)}</p>`
-            : ""}
+       ${cloudEnabled && isAdmin(state, role) && state.memberEmailsError
+         ? `<p class="muted">會員 Email 讀取失敗：${esc(state.memberEmailsError)}</p>`
+         : ""}
        ${members.map(([id,member])=>memberSummary(id,member)).join("")}
        ${cloudEnabled && isAdmin(state, role) ? `
         <h3>待開通帳號</h3>
