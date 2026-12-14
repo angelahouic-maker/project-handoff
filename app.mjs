@@ -1,3 +1,4 @@
+import { renderSignupName } from "./member-signup.mjs";
 import {canViewFunding,openProjectFunding,saveProjectFunding} from "./project-funding.mjs";
 import {membersPageAllowed,memberEditable,createDemoTeam,saveDemoMember} from "./membership.mjs";
 import {addDays,yearMonthShift,renderSchedule,overlaps,categories} from "./calendar.mjs";
@@ -65,6 +66,13 @@ async function refreshCloud() {
   const data = await rpc("handoff_read");
   const next = noState();
   next.members = data.members;
+  if (!data.access && data.actor) {
+    try {
+      next.signupProfile = await rpc("handoff_signup_name");
+    } catch (error) {
+      next.signupProfileError = error.message;
+    }
+  }
 
   if (next.members[data.actor]?.active) {
     try {
@@ -76,7 +84,7 @@ async function refreshCloud() {
 
   if (isAdmin(next, data.actor)) {
     try {
-      next.pendingAccounts = await rpc("handoff_pending_google_accounts");
+      next.pendingAccounts = await rpc("handoff_pending_signup_names");
     } catch (error) {
       next.pendingAccountsError = error.message;
     }
@@ -567,8 +575,18 @@ function render() {
   $("#bell").setAttribute("aria-label",unread ? `站內通知，${unread} 則未讀` : "站內通知");
   $("#crumb").textContent=pages[current];
   $("#mode-label").textContent=cloudEnabled?"Supabase 工作區":"示範工作區";
+  if (cloudEnabled && signedIn && state.signupProfile) {
+    $("#crumb").textContent = "填寫基本資料";
+    renderSignupName($("#main"), {
+      profile: state.signupProfile,
+      rpc,
+      reload: loadAccount,
+      esc
+    });
+    return;
+  }
   if (cloudEnabled && (!role || !state.members[role]?.active)) {
-    $("#main").innerHTML=`<section class="panel"><h1>會員登入</h1><p>${esc(authMessage)}</p></section>`;
+    $("#main").innerHTML=`<section class="panel"><h1>會員登入</h1><p>${esc(state.signupProfileError || authMessage)}</p></section>`;
     return;
   }
   const views={inbox,manager:managerPage,project:projectPage,outline:outlinePage,log:logPage,notifications,profile: profilePage,
@@ -867,9 +885,12 @@ function membersPage() {
         <h3>待開通帳號</h3>
         ${state.pendingAccountsError
           ? `<p class="muted">讀取失敗：${esc(state.pendingAccountsError)}</p>`
-          : (state.pendingAccounts ?? []).map(({email}) => `
+          : (state.pendingAccounts ?? []).map(({email, name}) => `
             <article class="event">
-              <strong>${esc(email)}</strong>
+              <strong>${esc(name || email)}</strong>
+              ${name
+                ? `<small>${esc(email)}</small>`
+                : '<small>尚未填寫姓名</small>'}
               ${button("開通會員", "member-pending", `data-email="${esc(email)}"`)}
             </article>
           `).join("") || '<p class="muted">目前沒有待開通的 Google 帳號。</p>'}
@@ -889,6 +910,8 @@ function membersPage() {
 function memberEditor({id="",team="",email=""}={}) {
   const actor=state.members[role];
   const current=state.members[id];
+  const requestedName = state.pendingAccounts
+    ?.find(account => account.email === email)?.name;
   const global=seniorManager(actor);
   const admin=isAdmin(state,role);
   if (!canManageGroups(actor) || (id && !current) ||
@@ -903,7 +926,7 @@ function memberEditor({id="",team="",email=""}={}) {
     <input type="hidden" name="id" value="${esc(id)}">
     ${current?`<p class="muted">會員　${esc(current.name)}</p>`:
       `<label>Google 電子信箱<input name="email" type="email" maxlength="240" value="${esc(email)}" ${email ? "readonly" : ""} required></label>`}
-    ${global?`<label>顯示名稱<input name="name" value="${esc(current?.name)}" maxlength="80" required></label>`:
+    ${global?`<label>顯示名稱<input name="name" value="${esc(current?.name ?? requestedName)}" maxlength="80" required></label>`:
       '<p class="muted">依既有會員帳號調整小組，帳號名稱與啟用狀態由上級設定。</p>'}
     <label>帳號角色<select name="access">${options(roleChoices,current?.access??"member")}</select></label>
     <label>所屬小組<select name="team" ${!global?"required":""}><option value="">${global?"不調整小組":"選擇小組"}</option>${options(teams.map(item=>[item.id,item.name]),selected)}</select></label>
