@@ -617,10 +617,16 @@ function details(task) {
   const decisions = state.decisions.filter(item => item.task === task.id);
   const pending = decisions.some(item => item.state === "pending");
   const canRequest = role === task.owner && task.phase !== "done" && !pending;
+  const calendarShare = page() === "calendar" && (task.start || task.due);
   modal(task.title,`<div class="detail"><div>${badge(task)} · ${esc(projectById(task.project).title)}</div><p><b>交付物</b>　${esc(task.deliverable)}</p><p><b>主責</b>　${memberName(task.owner)}　<b>審查</b>　${memberName(task.reviewer)}</p>
   ${task.outlinePath?.length ? `<p><b>心智圖來源</b>　${esc(task.outlinePath.join(" / "))}</p>` : ""}
   ${task.start ? `<p><b>開始</b>　${esc(task.start)}</p>` : ""}
   ${task.due ? `<p><b>期限</b>　${esc(task.due)}</p>` : ""}
+  ${calendarShare ? `<div class="modal-actions">
+    ${button("分享到 LINE 群組", "line-calendar-share", `data-id="${esc(task.id)}"`)}
+    ${button("複製活動資訊", "line-calendar-copy", `data-id="${esc(task.id)}"`)}
+    <p class="muted" data-calendar-share-status role="status"></p>
+  </div>` : ""}
   ${task.urgent ? `<p><b>臨時工作</b>　${esc(categories[task.category]??"其他")}</p>` : ""}
   ${task.collaborators?.length ? `<p><b>協作</b>　${task.collaborators.map(memberName).join("、")}</p>` : ""}
   ${predecessor ? `<p><b>前置工作</b>　${esc(predecessor.title)}　${badge(predecessor)}</p>` : ""}
@@ -1190,6 +1196,31 @@ document.addEventListener("click",async event => {
     case "schedule-today": scheduleMonth=dateKey().slice(0,7);render();break;
     case "schedule-urgent": newTask({urgent:true,date:control.dataset.date || dateKey()});break;
     case "schedule-edit": newTask({task:taskById(id)});break;
+    case "line-calendar-share":
+    case "line-calendar-copy": {
+      const task = taskById(id);
+      if (!task || (!task.start && !task.due)) break;
+      const start = task.start || task.due;
+      const end = task.due || task.start;
+      const status = dialog.querySelector("[data-calendar-share-status]");
+      try {
+        if (command === "line-calendar-share") {
+          sessionStorage.setItem("handoff-line-calendar-share", JSON.stringify({title: task.title, start, end}));
+          location.assign(new URL("./line-calendar-share.html", location.href));
+        } else {
+          const date = value => {
+            const [year, month, day] = value.split("-");
+            return `${year}年${Number(month)}月${Number(day)}日`;
+          };
+          const dates = start === end ? date(start) : `${date(start)} 至 ${date(end)}`;
+          await navigator.clipboard.writeText(`【團隊行程】${task.title}\n日期：${dates}`);
+          status.textContent = "已複製，可以貼到 LINE 群組。";
+        }
+      } catch {
+        status.textContent = "這個瀏覽器無法完成操作。若無法複製，可改用分享頁的訊息預覽。";
+      }
+      break;
+    }
     case "log-new": logEditor({task:taskById(id)});break;
     case "log-edit": logEditor({record:logById(id)});break;
     case "log-media": await previewMedia(id,action);break;
