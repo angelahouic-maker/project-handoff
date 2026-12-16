@@ -1,5 +1,5 @@
 // Replace this value with the LIFF ID from LINE Developers Console.
-const liffId = "YOUR_LIFF_ID";
+const liffId = "2013231565-eYVtutUG";
 const form = document.querySelector("#share-form");
 const status = document.querySelector("#share-status");
 const preview = document.querySelector("#preview");
