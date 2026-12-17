@@ -88,7 +88,12 @@ function renderCalendar({month,first,last,count,scheduled,selectedTaskId,project
       <p class="calendar-copy-status muted" data-calendar-share-status role="status"></p>
       <textarea class="calendar-copy-text" data-calendar-copy-text readonly rows="4" hidden aria-label="活動訊息"></textarea>
       <div class="calendar-detail-links">
-       ${selected.arrangement ? (canArrange(selected.team) ? `<button type="button" class="text-button"data-command="arrangement-edit" data-id="${id}">編輯人員安排</button><button type="button" class="text-button"data-command="arrangement-delete" data-id="${id}">刪除安排</button>` : "") : `
+       ${selected.arrangement ? (canArrange(selected.team) ? `
+       <button type="button" class="text-button"
+         data-command="arrangement-edit" data-id="${id}">編輯人員安排</button>
+        <button type="button" class="text-button"
+          data-command="arrangement-delete" data-id="${id}">刪除安排</button>
+      ` : "") : `
         <button type="button" class="text-button" data-command="detail" data-id="${id}">查看工作詳情</button>
         ${canEdit(selected.project) ? `<button type="button" class="text-button" data-command="schedule-edit" data-id="${id}">編輯排程</button>` : ""}`}
       </div>`;
