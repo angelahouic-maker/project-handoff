@@ -1362,6 +1362,50 @@ document.addEventListener("click",async event => {
       if (item) arrangementEditor(item);
       break;
     }
+    case "arrangement-delete": {
+  const item = currentArrangements().find(entry => entry.id === id);
+
+  if (!item || !canArrangeTeam(item.team) || writing) break;
+  if (!window.confirm(`確定刪除「${item.title}」嗎？`)) break;
+
+  writing = true;
+  control.disabled = true;
+
+  try {
+    if (cloudEnabled) {
+      await rpc("handoff_delete_arrangement", {
+        p_id: item.id,
+        p_team: item.team,
+        p_updated_at: item.updatedAt
+      });
+
+      state.arrangements = state.arrangements.filter(entry => entry.id !== id);
+      await refreshCloud().catch(() => {});
+    } else {
+      refreshDemoArrangements();
+      const latest = demoArrangements.find(entry => entry.id === id);
+
+      if (latest?.updatedAt !== item.updatedAt) {
+        throw new Error("安排已變更或已移除，請重新整理後再試。");
+      }
+
+      const remaining = demoArrangements.filter(entry => entry.id !== id);
+      localStorage.setItem(arrangementsKey, JSON.stringify(remaining));
+      demoArrangements = remaining;
+    }
+
+    if (calendarSelectedTaskId === id) calendarSelectedTaskId = "";
+    render();
+    flash("已刪除人員安排。");
+  } catch (error) {
+    flash(error.message);
+  } finally {
+    writing = false;
+    control.disabled = false;
+  }
+
+  break;
+}
     case "schedule-new": newTask({calendar:true,date:control.dataset.date || dateKey()});break;
     case "schedule-urgent": newTask({urgent:true,date:control.dataset.date || dateKey()});break;
     case "schedule-edit": {
