@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>分享到 LINE 群組｜To Do Check</title>
+  <link rel="stylesheet" href="./style.css?v=20261217-arrangements">
+</head>
+<body>
+  <main>
+    <section class="panel modal" aria-labelledby="share-title">
+      <div class="section-head"><h1 id="share-title">分享到 LINE 群組</h1></div>
+      <div class="detail" id="share-content" hidden>
+        <label>訊息預覽<textarea id="preview" rows="4" readonly></textarea></label>
+        <div class="modal-actions">
+          <button class="button" id="copy-message" type="button">複製活動資訊</button>
+          <a class="button calendar-share-button" id="share-message" rel="noreferrer">分享至 LINE 群組</a>
+        </div>
+      </div>
+      <p id="share-status" class="muted" role="status" aria-live="polite"></p>
+      <p><a href="./#calendar">返回團隊行事曆</a></p>
+    </section>
+  </main>
+  <script type="module" src="./line-calendar-share.mjs?v=20261217-arrangements"></script>
+</body>
+</html>
