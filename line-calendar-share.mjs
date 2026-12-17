@@ -68,7 +68,6 @@ function saveDraftForLogin() {
 
 function readShareDraft() {
   const saved = JSON.parse(sessionStorage.getItem(draftKey));
-  const id = new URL(location.href).searchParams.get("draft");
   if (!id) return saved;
 
   const matches = draft => draft?.id === id && draft.expiresAt > Date.now();
@@ -97,33 +96,64 @@ function loadSdk() {
   });
 }
 
+function getReturnDraftId() {
+  const url = new URL(location.href);
+  const direct = url.searchParams.get("draft");
+  if (direct) return direct;
+
+  const state = url.searchParams.get("liff.state");
+  if (!state) return null;
+
+  try {
+    return new URL(state, url.origin).searchParams.get("draft");
+  } catch {
+    return null;
+  }
+}
+
 async function setup() {
+  const draftIdBeforeInit = getReturnDraftId();
+  const configured = liffId !== "YOUR_LIFF_ID";
+  let lineReady = false;
+
+  if (configured) {
+    try {
+      await loadSdk();
+      await window.liff.init({ liffId });
+      lineReady = true;
+    } catch {
+      // LINE 載入失敗時，仍可預覽和複製。
+    }
+  }
+
   let draft;
   try {
-    draft = readShareDraft();
+    draft = readShareDraft(getReturnDraftId() || draftIdBeforeInit);
   } catch {
-    setStatus("無法讀取活動資訊，請返回團隊行事曆重新開啟。");
-    return;
+    draft = null;
   }
-  if (!draft?.title) {
-    setStatus("請在 To Do Check 的活動詳情中開啟分享。");
-    return;
-  }
+
+  const hasDraft = Boolean(draft?.title);
+
   for (const field of ["title", "start", "end", "startTime", "endTime", "place"]) {
-    form.elements[field].value = draft[field] ?? "";
+    form.elements[field].value = hasDraft ? (draft[field] ?? "") : "";
   }
+
   form.hidden = false;
   updatePreview();
-  if (liffId === "YOUR_LIFF_ID") {
-    setStatus("尚未設定 LIFF ID。目前可以先複製活動資訊。");
-    return;
+
+  share.disabled = !lineReady;
+  if (lineReady) {
+    share.textContent = window.liff.isLoggedIn()
+      ? "選擇 LINE 群組"
+      : "登入 LINE 並繼續";
   }
-  try {
-    await loadSdk();
-    await window.liff.init({liffId});
-    share.disabled = false;
-    if (!window.liff.isLoggedIn()) share.textContent = "登入 LINE 並繼續";
-  } catch {
+
+  if (!hasDraft) {
+    setStatus("這個分頁沒有活動草稿。可返回行事曆重新選擇，或在下方手動填寫。");
+  } else if (!configured) {
+    setStatus("尚未設定 LIFF ID。目前可以先複製活動資訊。");
+  } else if (!lineReady) {
     setStatus("LINE 分享暫時無法載入，可以先複製活動資訊。");
   }
 }
