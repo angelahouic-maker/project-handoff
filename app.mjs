@@ -179,6 +179,9 @@ async function cloudWrite(team,command,payload,expected=versions.get(team)) {
           payload
         });
       }
+      else if (command === "task-delete") {
+        await rpc("handoff_delete_task", { team_id: team, expected, payload });
+      }
       else await rpc("handoff_write",{team_id:team,expected,command,payload});
     }
     catch(error) {
@@ -1401,6 +1404,60 @@ document.addEventListener("click",async event => {
     flash(error.message);
   } finally {
     writing = false;
+    control.disabled = false;
+  }
+
+  break;
+}
+    case "task-delete": {
+  const task = taskById(id);
+  if (!task || !plan(task.project) || writing) break;
+
+  if (state.tasks.some(item => item.after === id)) {
+    flash("其他工作仍以前置工作關聯這筆工作，請先修改前置關聯。");
+    break;
+  }
+
+  if (state.workLogs.some(item => item.task === id) ||
+      state.decisions.some(item => item.task === id)) {
+    flash("這筆工作已有關聯工作紀錄或主管決策，無法刪除。");
+    break;
+  }
+
+  const team = taskTeam(task);
+  const expected = versions.get(team);
+
+  if (cloudEnabled && !Number.isInteger(expected)) {
+    flash("請先重新整理工作台，再試一次。");
+    break;
+  }
+
+  if (!window.confirm(
+    `確定刪除「${task.title}」？該工作的通知和事件紀錄也會移除。`
+  )) break;
+
+  control.disabled = true;
+
+  try {
+    const next = structuredClone(state);
+    next.tasks = next.tasks.filter(item => item.id !== id);
+    next.events = next.events.filter(item => item.task !== id);
+    next.notices = next.notices.filter(item => item.task !== id);
+
+    await commit(next, {
+      team,
+      command: "task-delete",
+      payload: { id },
+      expected
+    });
+
+    if (calendarSelectedTaskId === id) calendarSelectedTaskId = "";
+    render();
+    if (!taskById(id)) flash("已刪除工作。");
+  } catch (error) {
+    render();
+    flash(error.message);
+  } finally {
     control.disabled = false;
   }
 
