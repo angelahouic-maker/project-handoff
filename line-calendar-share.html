@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>分享到 LINE 群組｜To Do Check</title>
+  <link rel="stylesheet" href="./style.css">
+  <style>
+    #share-form[hidden] { display: none; }
+    #share-form:not([hidden]) { display: grid; gap: 12px; margin: 14px 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="panel modal" aria-labelledby="share-title">
+      <div class="section-head"><h1 id="share-title">分享到 LINE 群組</h1></div>
+      <details id="share-import" style="margin: 12px 0">
+        <summary>貼上活動資訊</summary>
+        <label>貼上從 To Do Check 複製的活動訊息
+          <textarea id="share-paste" rows="4"></textarea>
+        </label>
+        <button class="button" id="share-import-button" type="button">帶入活動</button>
+      </details>
+      <form id="share-form" class="detail" novalidate hidden>
+        <label>活動名稱<input name="title" required maxlength="120"></label>
+        <div class="form-grid">
+          <label>開始日期<input name="start" type="date" required></label>
+          <label>結束日期<input name="end" type="date" required></label>
+          <label>開始時間（選填）<input name="startTime" type="time"></label>
+          <label>結束時間（選填）<input name="endTime" type="time"></label>
+        </div>
+        <label>地點（選填）<input name="place" maxlength="120"></label>
+        <label>訊息預覽<textarea id="preview" rows="5" readonly></textarea></label>
+        <p class="muted">在 LINE 選擇一個或多個群組。分享後，可在各群組中建立共用行程。</p>
+        <div class="modal-actions">
+          <button class="button" id="copy-message" type="button">複製活動資訊</button>
+          <a class="button" id="share-in-line" hidden>在 LINE App 開啟分享頁</a>
+          <a class="button" id="share-direct" href="#">直接開啟 LINE</a>
+          <button class="button primary" id="share-message" type="submit" disabled>選擇 LINE 群組</button>
+        </div>
+      </form>
+      <p id="share-status" class="muted" role="status" aria-live="polite"></p>
+      <p><a href="./#calendar">返回團隊行事曆</a></p>
+    </section>
+  </main>
+  <script type="module" src="./line-calendar-share.mjs?v=20261217-3"></script>
+</body>
+</html>
