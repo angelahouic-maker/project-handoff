@@ -41,7 +41,51 @@ function updatePreview() {
 }
 
 function saveDraft() {
-  sessionStorage.setItem("handoff-line-calendar-share", JSON.stringify(Object.fromEntries(new FormData(form))));
+  const draftKey = "handoff-line-calendar-share";
+const returnKey = "handoff-line-calendar-return";
+
+function saveDraftForLogin() {
+  const draft = Object.fromEntries(new FormData(form));
+  const id = crypto.randomUUID();
+  const saved = {
+    ...draft,
+    id,
+    expiresAt: Date.now() + 10 * 60 * 1000
+  };
+
+  sessionStorage.setItem(draftKey, JSON.stringify(saved));
+
+  try {
+    localStorage.setItem(returnKey, JSON.stringify(saved));
+  } catch {
+    // 同一分頁仍可從 sessionStorage 取回草稿。
+  }
+
+  const redirect = new URL(endpoint);
+  redirect.searchParams.set("draft", id);
+  return redirect.href;
+}
+
+function readShareDraft() {
+  const saved = JSON.parse(sessionStorage.getItem(draftKey));
+  const id = new URL(location.href).searchParams.get("draft");
+  if (!id) return saved;
+
+  const matches = draft => draft?.id === id && draft.expiresAt > Date.now();
+
+  try {
+    const backup = JSON.parse(localStorage.getItem(returnKey));
+    if (matches(backup)) {
+      sessionStorage.setItem(draftKey, JSON.stringify(backup));
+      localStorage.removeItem(returnKey);
+      return backup;
+    }
+  } catch {
+    // 嘗試從目前分頁讀取草稿。
+  }
+
+  return matches(saved) ? saved : null;
+}
 }
 
 function loadSdk() {
@@ -57,7 +101,7 @@ function loadSdk() {
 async function setup() {
   let draft;
   try {
-    draft = JSON.parse(sessionStorage.getItem("handoff-line-calendar-share"));
+    draft = readShareDraft();
   } catch {
     setStatus("無法讀取活動資訊，請返回團隊行事曆重新開啟。");
     return;
@@ -109,8 +153,7 @@ form.addEventListener("submit", async event => {
   try {
     const liff = window.liff;
     if (!liff.isLoggedIn()) {
-      saveDraft();
-      liff.login({redirectUri: endpoint});
+      liff.login({ redirectUri: saveDraftForLogin() });
       return;
     }
     if (!liff.isApiAvailable("shareTargetPicker")) {
