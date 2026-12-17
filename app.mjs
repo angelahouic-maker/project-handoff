@@ -1409,9 +1409,24 @@ document.addEventListener("click",async event => {
 
   break;
 }
-    case "task-delete": {
-  const task = taskById(id);
-  if (!task || !plan(task.project) || writing) break;
+    case "task-delete":
+    case "task-delete-confirm": {
+      const task = taskById(id);
+
+      if (!task) {
+        flash("找不到這筆工作，請重新整理。");
+        break;
+      }
+
+      if (!plan(task.project)) {
+        flash("你沒有刪除這筆工作的權限。");
+        break;
+      }
+
+      if (writing) {
+        flash("工作正在儲存，請稍後再試。");
+        break;
+      }
 
   if (state.tasks.some(item => item.after === id)) {
     flash("其他工作仍以前置工作關聯這筆工作，請先修改前置關聯。");
@@ -1432,9 +1447,18 @@ document.addEventListener("click",async event => {
     break;
   }
 
-  if (!window.confirm(
-    `確定刪除「${task.title}」？該工作的通知和事件紀錄也會移除。`
-  )) break;
+  if (command === "task-delete") {
+    modal("確認刪除工作", `<div class="detail">
+      <p>確定刪除「${esc(task.title)}」？這筆工作的通知和事件紀錄也會移除。</p>
+      <div class="modal-actions">
+        ${button("取消", "close")}
+        ${button("確定刪除", "task-delete-confirm", `data-id="${esc(id)}"`, true)}
+      </div>
+    </div>`);
+    break;
+  }
+
+  dialog.close();
 
   control.disabled = true;
 
