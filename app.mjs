@@ -367,7 +367,7 @@ function inbox() {
   <h2 class="arrangement-section-title">專案工作</h2>
   <div class="metrics">${groups.map(group => `<button class="metric" type="button" data-command="metric" data-id="${group.id}" aria-pressed="${metric === group.id}"><span class="metric-icon">${icon(group.icon)}</span><span><strong>${group.tasks.length}</strong><small>${group.title}</small></span></button>`).join("")}</div>
   <div class="columns"><div class="stack">${groups.filter(group => !metric || metric === group.id).map(group => taskSection(group.title,group.tasks)).join("")}${!metric && coordination.length ? taskSection("待我協調",coordination) : ""}</div>
-  <div class="stack">${projectId ? timeline(projectById(projectId),true) : '<p class="panel empty">目前沒有已授權的專案。</p>'}<section class="panel"><div class="section-head"><h2>近期交接</h2><a class="text-button" href="#log">全部紀錄</a></div>${sorted(state.events).slice(0,3).map(eventRow).join("")}</section></div></div>${personnel}`;
+  <div class="stack">${projectId ? timeline(projectById(projectId),true) : '<p class="panel empty">目前沒有已授權的專案。</p>'}<section class="panel"><div class="section-head"><h2>近期工作</h2><a class="text-button" href="#log">全部紀錄</a></div>${sorted(state.events).slice(0,3).map(eventRow).join("")}</section></div></div>${personnel}`;
 }
 
 
