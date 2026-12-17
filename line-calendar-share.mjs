@@ -40,8 +40,8 @@ function updatePreview() {
   return preview.value;
 }
 
-function saveDraft() {
-  const draftKey = "handoff-line-calendar-share";
+
+const draftKey = "handoff-line-calendar-share";
 const returnKey = "handoff-line-calendar-return";
 
 function saveDraftForLogin() {
@@ -85,7 +85,6 @@ function readShareDraft() {
   }
 
   return matches(saved) ? saved : null;
-}
 }
 
 function loadSdk() {
