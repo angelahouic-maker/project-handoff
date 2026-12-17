@@ -95,7 +95,10 @@ function renderCalendar({month,first,last,count,scheduled,selectedTaskId,project
           data-command="arrangement-delete" data-id="${id}">刪除安排</button>
       ` : "") : `
         <button type="button" class="text-button" data-command="detail" data-id="${id}">查看工作詳情</button>
-        ${canEdit(selected.project) ? `<button type="button" class="text-button" data-command="schedule-edit" data-id="${id}">編輯排程</button>` : ""}`}
+        ${canEdit(selected.project) ? `<button type="button" class="text-button" data-command="schedule-edit" data-id="${id}">編輯排程</button>
+        <button type="button" class="text-button"
+          data-command="task-delete" data-id="${id}">刪除工作</button>
+      ` : ""}`}
       </div>`;
   }
   return `<div class="calendar-workspace">
