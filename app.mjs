@@ -1,3 +1,4 @@
+import {createProjectAtlas} from "./project-atlas.mjs?v=1";
 import {arrangementList,upcomingArrangements} from "./arrangements.mjs?v=20261217-arrangements";
 import { renderSignupName } from "./member-signup.mjs";
 import {canViewFunding,openProjectFunding,saveProjectFunding} from "./project-funding.mjs";
@@ -171,7 +172,8 @@ async function cloudWrite(team,command,payload,expected=versions.get(team)) {
   writing=true;
   try {
     try {
-      if (command==="project-details") await rpc("handoff_update_project",{team_id:team,expected,payload});
+      if (command==="project-atlas") await rpc("handoff_save_project_atlas",{team_id:team,expected,project_id:payload.id,atlas:payload.atlas});
+      else if (command==="project-details") await rpc("handoff_update_project",{team_id:team,expected,payload});
       else if (command === "project-delete") {
         await rpc("handoff_delete_empty_project", {
           team_id: team,
@@ -272,7 +274,7 @@ let modalTaskId = null;
 let toastTimer;
 const dialog = $("#dialog");
 const actionText = {submit:"交付成果",block:"需要協助",approve:"核可成果",revise:"退回修改",resolve:"解除卡關"};
-const pages = {manager:"主管總覽",inbox:"待處理",project:"專案流程",outline:"從心智圖建立工作",calendar:"團隊行事曆",gantt:"甘特圖",worklogs:"工作紀錄簿",members:"成員與小組",log:"交付紀錄",notifications:"站內通知",profile:"我的資料"};
+const pages = {manager:"主管總覽",inbox:"待處理",project:"專案流程",atlas:"專案圖鑑",outline:"從心智圖建立工作",calendar:"團隊行事曆",gantt:"甘特圖",worklogs:"工作紀錄簿",members:"成員與小組",log:"交付紀錄",notifications:"站內通知",profile:"我的資料"};
 const timestamp = new Intl.DateTimeFormat("zh-TW",{timeZone:"Asia/Taipei",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 const formatTime = value => timestamp.format(value);
 const taskById = id => state.tasks.find(task => task.id === id);
@@ -629,8 +631,8 @@ function render() {
   $("#role-controls").innerHTML=cloudEnabled? `<span class="session-label">${role?memberName(role):"正式會員"}</span>
     ${signedIn?button("重新整理","cloud-refresh")+button("登出","cloud-logout"):button("Google 登入","cloud-login","",true)}`:
     `<label class="role">示範身分 <select id="role" aria-label="示範身分">${Object.entries(localState.members).map(([id,p])=>`<option value="${esc(id)}" ${id===role?"selected":""}>${esc(p.name==="主管"&&p.access==="manager"?"第一級主管":p.name)}</option>`).join("")}</select></label>`;
-  const nav=["inbox",...(seesOverview(state,role)?["manager"]:[]),"project","calendar","gantt","worklogs","log","profile",...(membersPageAllowed(state.members[role])?["members"]:[])];
-  $("#navigation").innerHTML = nav.map(name => `<a class="nav-link" href="#${name}" ${current === name || (name === "project" && current === "outline") ? 'aria-current="page"' : ""}>${icon(name === "worklogs" ? "log" : name === "profile" ? "members" : name)}${pages[name]}</a>`).join("");
+  const nav=["inbox",...(seesOverview(state,role)?["manager"]:[]),"atlas","project","calendar","gantt","worklogs","log","profile",...(membersPageAllowed(state.members[role])?["members"]:[])];
+  $("#navigation").innerHTML = nav.map(name => `<a class="nav-link" href="#${name}" ${current === name || (name === "project" && current === "outline") ? 'aria-current="page"' : ""}>${icon(name === "worklogs" || name === "atlas" ? "log" : name === "profile" ? "members" : name)}${pages[name]}</a>`).join("");
   const unread = state.notices.filter(notice => notice.role === role && !notice.read).length;
   $("#bell").innerHTML = icon("bell")+(unread ? `<b>${unread}</b>` : "");
   $("#bell").setAttribute("aria-label",unread ? `站內通知，${unread} 則未讀` : "站內通知");
@@ -650,9 +652,10 @@ function render() {
     $("#main").innerHTML=`<section class="panel"><h1>會員登入</h1><p>${esc(state.signupProfileError || authMessage)}</p></section>`;
     return;
   }
-  const views={inbox,manager:managerPage,project:projectPage,outline:outlinePage,log:logPage,notifications,profile: profilePage,
+  const views={inbox,manager:managerPage,project:projectPage,atlas:atlasView.view,outline:outlinePage,log:logPage,notifications,profile: profilePage,
     calendar:()=>schedulePage("calendar"),gantt:()=>schedulePage("gantt"),worklogs:workLogPage,members:membersPage};
   $("#main").innerHTML=views[current]();
+  if (current==="atlas") void atlasView.hydrate($("#main"),mediaUrls);
 }
 
 function modal(title,content) {
@@ -929,7 +932,7 @@ const logFields=[
 ];
 
 function workLogPage() {
-  const records=state.workLogs.filter(record=>(!logFilter.project || record.project===logFilter.project) &&
+  const records=state.workLogs.filter(record=>(!logFilter.record || logFilter.record===record.id) && (!logFilter.project || record.project===logFilter.project) &&
     (!logFilter.date || record.date===logFilter.date) && (!logFilter.author || record.author===logFilter.author))
     .sort((a,b)=>b.date.localeCompare(a.date) || b.updatedAt-a.updatedAt);
   return `<div class="page-title"><div><h1>工作紀錄簿</h1><p>查看場域紀錄、照片、影片和執行結果。</p></div>
@@ -938,6 +941,7 @@ function workLogPage() {
     <label>專案 <select id="log-project"><option value="">全部專案</option>${options(state.projects.map(p=>[p.id,p.title]),logFilter.project)}</select></label>
     <label>作業日期 <input id="log-date" type="date" value="${esc(logFilter.date)}"></label>
     <label>記錄人 <select id="log-author"><option value="">全體記錄人</option>${options(Object.entries(state.members).map(([id,m])=>[id,m.name]),logFilter.author)}</select></label></div>
+    ${logFilter.record ? button("顯示此專案全部紀錄","atlas-log-clear") : ""}
     <div class="stack log-list">${records.map(record=>{
       const task=taskById(record.task);
       const project=projectById(record.project);
@@ -1306,6 +1310,7 @@ dialog.addEventListener("submit",async event => {
       case "task": await saveSchedule(fields,next); break;
       case "arrangement": await saveArrangement(fields); break;
       case "worklog": await saveWorkLog(fields,next); break;
+      case "atlas-save": await atlasView.submit(fields); break;
       case "team": {
         if (!canCreateTeam()) throw new Error("沒有新增小組的權限。");
         if (!value("name")) throw new Error("請輸入小組名稱。");
@@ -1334,6 +1339,10 @@ document.addEventListener("click",async event => {
   const control = event.target.closest("[data-command]");
   if (!control) return;
   const {command,id,action,link} = control.dataset;
+  if (command.startsWith("atlas-") && command!=="atlas-log-clear") {
+    atlasView.command(command.slice(6),id);
+    return;
+  }
   switch(command) {
     case "section": {
       event.preventDefault();
@@ -1537,6 +1546,7 @@ document.addEventListener("click",async event => {
       }
       break;
     }
+    case "atlas-log-clear": delete logFilter.record;render();break;
     case "log-new": logEditor({task:taskById(id)});break;
     case "log-edit": logEditor({record:logById(id)});break;
     case "log-media": await previewMedia(id,action);break;
@@ -1782,7 +1792,9 @@ document.addEventListener("change",event => {
   }
   const filters={"schedule-kind":[scheduleFilter,"kind"],"schedule-project":[scheduleFilter,"project"],"schedule-owner":[scheduleFilter,"owner"],
     "schedule-urgent-filter":[scheduleFilter,"urgent"],"log-project":[logFilter,"project"],"log-date":[logFilter,"date"],"log-author":[logFilter,"author"]};
+  if (target.dataset.atlasFilter) { atlasView.setFilter(target.dataset.atlasFilter,target.value);return; }
   if (filters[target.id]) {
+    if (target.id.startsWith("log-")) delete logFilter.record;
     const [filter,key]=filters[target.id];filter[key]=target.type==="checkbox"?target.checked:target.value;render();
   }
   if (event.target.id === "role") {
@@ -1815,5 +1827,52 @@ window.addEventListener("storage", event => {
   try {localState=demoWorkspace(JSON.parse(event.newValue),dateKey());state=scopeDemo(localState,role);render();}
   catch {}
 });
+const atlasView = createProjectAtlas({
+  context: () => ({
+    projects:state.projects, workLogs:state.workLogs, tasks:state.tasks,
+    teams:state.teams, decisions:state.decisions, canEdit:canEditProject,
+    version:(team,id) => cloudEnabled ? versions.get(team) : (projectById(id)?.atlas?.revision ?? 0)
+  }),
+  esc, dateKey, modal, formBody, render, readMedia:fetchAttachment,
+  openProject(id) {
+    projectId=id;
+    rememberOutline();
+    location.hash="project";
+  },
+  openLog(record) {
+    logFilter={project:record.project,date:"",author:"",record:record.id};
+    location.hash="worklogs";
+  },
+  async save(project,data,expectedValue) {
+    const expected=Number(expectedValue);
+    if (!/^\d+$/.test(expectedValue) || !Number.isSafeInteger(expected)) {
+      throw new Error("請先重新整理工作台，再試一次。");
+    }
+    if (cloudEnabled) {
+      await cloudWrite(project.team,"project-atlas",{id:project.id,atlas:data},expected);
+      return;
+    }
+    const stored=localStorage.getItem(key);
+    if (stored) localState=demoWorkspace(upgrade(JSON.parse(stored)),dateKey());
+    state=scopeDemo(localState,role);
+    const latest=projectById(project.id);
+    if (!latest || !canEditProject(project.id) || latest.overviewOnly || (latest.atlas?.revision ?? 0)!==expected) {
+      throw new Error("圖鑑已變更，請重新開啟表單。");
+    }
+    const next={...state,projects:state.projects.map(item=>item.id===project.id
+      ? {...item,atlas:{...data,revision:expected+1}} : item)};
+    save(next);
+  }
+});
+const atlasStyles=document.createElement("link");
+atlasStyles.rel="stylesheet";
+atlasStyles.href=new URL("./project-atlas.css?v=1",import.meta.url);
+document.head.append(atlasStyles);
+document.addEventListener("submit",event=>{
+  if (!event.target.matches("[data-atlas-search]")) return;
+  event.preventDefault();
+  atlasView.setFilter("query",String(new FormData(event.target).get("query") ?? "").trim());
+});
+
 render();
 if(cloudEnabled) void loadAccount();
