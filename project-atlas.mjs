@@ -167,7 +167,7 @@ export function createProjectAtlas({
       const body =
         doc.file.type === "application/pdf"
           ? `<iframe title="文件預覽" src="${a.href}" style="width:100%;height:62vh"></iframe>`
-          : doc.String(file.type).startsWith("video/")
+          : doc.String(doc.file.type).startsWith("video/")
             ? `<video controls style="width:100%" src="${a.href}"></video>`
             : `<img style="width:100%" alt="文件預覽" src="${a.href}">`;
       modal(doc.name, body);
