@@ -967,3 +967,12 @@ form[data-kind="allocation"] input { font-variant-numeric: tabular-nums; }
 .map-kpis .late { background:#ad3532 }
 .map-sheet .mind-tree ul.pending-work { margin-left:var(--step) }
 
+main:has(.map-box) {
+  max-width: 100%;
+  padding-inline: 16px;
+}
+
+.map-box:not(.map-full) .map-scroll {
+  height: 85vh;
+  max-height: 85vh;
+}
