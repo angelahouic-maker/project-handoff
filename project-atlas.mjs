@@ -637,9 +637,20 @@ export function createProjectAtlas({
     if (map.id !== project.id || selection.project !== project.id) resetMap(project.id);
     if (map.task && !tasks.some((t) => t.id === map.task)) map.task = "";
     const data = atlas(project);
-    const dates = years(project);
-    if (!dates.includes(selection.year))
-      selection.year = dates.includes(yearNow()) ? yearNow() : dates.at(-1) || yearNow();
+    const dates = visibleYears(project);
+    if (!dates.length) {
+      selection = {project:project.id,year:"",section:"",stage:"",check:""};
+      resetMap(project.id);
+      return `<section class="atlas atlas-panel atlas-pad stack">
+        <div class="atlas-inline"><select aria-label="流程年度" disabled><option>目前無可用年度</option></select>
+        ${control("map-atlas","專案圖鑑 ↗")}
+        ${context().canEdit(project.id) ? control("settings","計畫設定") : ""}</div>
+        <p>請至專案圖鑑復原年度，或從計畫設定新增年度。</p></section>`;
+    }
+    if (!dates.includes(selection.year)) {
+      selection = {project:project.id,year:defaultYear(dates),section:"",stage:"",check:""};
+      resetMap(project.id);
+    }
     const sections = data.years?.[selection.year]?.sections ?? [];
     const { codes } = context().breakdown(project, selection.year, tasks);
     const { role, memberName, canEdit, card } = context();
@@ -800,7 +811,7 @@ export function createProjectAtlas({
     }
     return `<section class="atlas map-box atlas-panel">
       <div class="atlas-inline"><select aria-label="流程年度" data-map-year>${opts(
-        (dates.length ? dates : [selection.year]).map((y) => [y, y + " 年"]),
+        dates.map((y) => [y, y + " 年"]),
         selection.year,
       )}</select>
       ${button("atlas", "專案圖鑑 ↗")}${writable ? control("edit-section", "＋ 新增分項") + control("settings", "計畫設定") : ""}
@@ -875,8 +886,8 @@ export function createProjectAtlas({
       (s) => s.id === id || branches(s).some((g) => g.id === id || assigned(g, id)),
     );
     const scroll = document.querySelector(".map-scroll");
-    map.left = scroll.scrollLeft;
-    map.top = scroll.scrollTop;
+    map.left = scroll?.scrollLeft || 0;
+    map.top = scroll?.scrollTop || 0;
     if (section && ["group", "rename", "move", "file", "task", "new", "toggle"].includes(action)) {
       selection.section = section.id;
       const group = branches(section).find((g) => assigned(g, id));
@@ -986,6 +997,10 @@ export function createProjectAtlas({
       (!project.overviewOnly ? decision?.question : "") ||
       (blocked ? (!project.overviewOnly && blocked.problem) || blocked.title : "")
     );
+  }
+
+  function defaultYear(dates) {
+    return dates.find(y => Number(y) >= Number(yearNow())) ?? dates.at(-1) ?? "";
   }
 
   function visibleYears(project) {
@@ -1401,7 +1416,7 @@ export function createProjectAtlas({
       state: log ? "done" : "plan",
     };
     const date =
-      m.date || (selection.year === yearNow() ? dateKey() : String(Number(selection.year) + 1911) + "-01-01");
+      m.date || (!selection.year || selection.year === yearNow() ? dateKey() : String(Number(selection.year) + 1911) + "-01-01");
     const expected = context().version(project.team, project.id);
     modal(
       old ? "編輯里程碑" : "新增里程碑",
@@ -1552,7 +1567,7 @@ export function createProjectAtlas({
     const displayedYears = visibleYears(project);
     const hasYears = displayedYears.length > 0;
     if (!displayedYears.includes(selection.year))
-      selection.year = displayedYears.includes(yearNow()) ? yearNow() : displayedYears.at(-1) || yearNow();
+      selection.year = defaultYear(displayedYears);
     const year = hasYears ? planYears[selection.year] : undefined;
     const sections = year?.sections ?? [];
     if (!sections.some((item) => item.id === selection.section)) selection.section = sections[0]?.id ?? "";
@@ -1784,7 +1799,7 @@ export function createProjectAtlas({
           [["", "使用計畫字首"], ...media],
           data.cover ? JSON.stringify(data.cover) : "",
         ) +
-        `<label>設定年度（民國）<input type="number" name="editYear" min="1" max="999" value="${esc(selection.year)}" required></label>` +
+        `<label>設定年度（民國）<input type="number" name="editYear" min="1" max="999" value="${esc(selection.year || (data.years?.[yearNow()] ? "" : yearNow()))}" required></label>` +
         `<p class="muted">輸入已有年度可更新該年度里程碑，輸入新年度可新增。</p>` +
         field("milestone", "年度里程碑", year?.milestone, 180) +
         dateInput("targetDate","年度里程碑預定日",year?.targetDate) +
@@ -1892,6 +1907,8 @@ export function createProjectAtlas({
     const yearKey = kind === "settings" ? val("editYear") : val("year");
     if (!/^[1-9]\d{0,2}$/.test(yearKey)) throw new Error("請輸入有效民國年度。");
     const year = (data.years[yearKey] ??= { milestone: "", sections: [] });
+    if (kind !== "settings" && (year.atlasTrash || year.atlasHidden))
+      throw Error("該年度已移除，請先復原再編輯。");
     const id = val("id");
     let selectedSection = val("section");
     let selectedCheck = "";
@@ -2247,12 +2264,13 @@ export function createProjectAtlas({
 
   function focus(project, task, point) {
     const data = atlas(project);
-    const available = years(project);
-    const year = available.includes(yearNow()) ? yearNow() : available.at(-1) || yearNow();
+    const available = visibleYears(project);
+    const year = defaultYear(available);
     selection = { project: project.id, year, section: "", stage: "", check: "" };
     resetMap(project.id);
     if (point) {
-      Object.assign(selection, point);
+      if (point.year && !available.includes(String(point.year))) return;
+      Object.assign(selection, point, {year:String(point.year || year)});
       if(point.section) map.open.add(point.section);
       if(point.group) map.open.add(point.group);
       return;
@@ -2264,6 +2282,10 @@ export function createProjectAtlas({
         for (const group of branches(section)) {
           const item = assigned(group, task.id);
           if (!item) continue;
+          if (!available.includes(key)) {
+            map.task = "";
+            return;
+          }
           Object.assign(selection, { year: key, section: section.id, stage: item.phase });
           selection.group=group.id;
           map.open.add(section.id);
@@ -2316,6 +2338,7 @@ export function createProjectAtlas({
     momentEditor,
     saveMoment,
     phases: labelsOf,
+    visibleYears,
     currentYear: () => selection.year,
     focus,
     download,
