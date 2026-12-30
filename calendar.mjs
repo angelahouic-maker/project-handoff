@@ -73,7 +73,7 @@ function renderCalendar({month,first,last,count,scheduled,selectedTaskId,project
     const personnel = selected.arrangement
       ? selected.people.map(person=>members[person] || "未顯示的成員").join("、")
       : members[selected.owner] || "未指派";
-    detail = `<p class="calendar-project ${selected.arrangement?"personnel-label":""}">${selected.arrangement?"人員安排":"專案工作"}${selected.project?" · "+esc(projectName(selected.project)):""}</p>
+    detail = `<p class="calendar-project ${selected.arrangement?"personnel-label":""}">${selected.arrangement?"人員安排":selected.calendarOnly?"行事曆工作":"專案工作"}${selected.project?" · "+esc(projectName(selected.project)):""}</p>
       <h2>${esc(selected.title)}</h2>
       <dl class="calendar-facts">
         <dt>日期</dt><dd>${esc(date)}</dd>
@@ -97,7 +97,7 @@ function renderCalendar({month,first,last,count,scheduled,selectedTaskId,project
       ` : "") : `
         <button type="button" class="text-button" data-command="detail" data-id="${id}">查看工作詳情</button>
         ${selected.overviewOnly?"":`<button type="button" class="text-button" data-command="hub-worklogs" data-id="${id}">工作紀錄</button>`}
-        <button type="button" class="text-button" data-command="hub-gantt" data-id="${id}">甘特圖</button>
+        ${selected.calendarOnly?"":`<button type="button" class="text-button" data-command="hub-gantt" data-id="${id}">甘特圖</button>`}
         ${canEdit(selected.project) ? `<button type="button" class="text-button" data-command="schedule-edit" data-id="${id}">編輯排程</button>
         <button type="button" class="text-button"
           data-command="task-delete" data-id="${id}">刪除工作</button>
@@ -134,19 +134,19 @@ export function renderSchedule({breakdown,mode,month,tasks,projects,members,filt
   }).sort((a,b)=>scheduleRange(a).start.localeCompare(scheduleRange(b).start));
   const title=mode==="calendar"?"團隊行事曆":"專案甘特圖";
   const projectName = id => projects.find(project=>project.id===id)?.title ?? "專案";
-  const heading = `<div class="page-title"><div><h1>${title}</h1><p>${mode==="calendar" ? "點選活動，查看行程或分享到 LINE 群組。" : "查看工作、交付期限與臨時插單。"}</p></div>
-    <div class="calendar-detail-actions">${write ? `<button class="button primary" data-command="${mode==="calendar"?"schedule-new":"schedule-urgent"}" type="button">${icon("plus")} ${mode==="calendar"?"新增工作":"新增臨時工作"}</button>` : ""}${mode==="calendar"&&writeArrangements?'<button type="button" class="button" data-command="arrangement-new">新增人員安排</button>':""}</div></div>
+  const heading = `<div class="page-title"><div><h1>${title}</h1><p>${mode==="calendar" ? "活動與人員安排可直接排程。新增工作時可選擇是否列入專案流程。" : "查看工作、交付期限與臨時插單。"}</p></div>
+    <div class="calendar-detail-actions">${write ? `<button class="button primary" data-command="${mode==="calendar"?"schedule-new":"schedule-urgent"}" type="button">${icon("plus")} ${mode==="calendar"?"新增工作":"新增臨時工作"}</button>` : ""}${mode==="calendar"&&writeArrangements?'<button type="button" class="button" data-command="arrangement-new">新增活動／人員安排</button>':""}</div></div>
     <div class="panel schedule-tools">
     ${mode==="calendar" ? "" : `<div class="date-switch"><button class="button" data-command="schedule-prev" type="button">上個月</button><strong>${month.replace("-"," 年 ")} 月</strong><button class="button" data-command="schedule-next" type="button">下個月</button><button class="text-button" data-command="schedule-today" type="button">今天</button></div>`}
-    <div class="schedule-filters">${mode==="calendar"?`<label>類型 <select id="schedule-kind"><option value="">全部</option>${filterChoices([["task","專案工作"],["personnel","人員安排"]],filter.kind)}</select></label>`:""}<label>專案 <select id="schedule-project"><option value="">全部專案</option>${filterChoices(projects.map(p=>[p.id,p.title]),filter.project)}</select></label>
+    <div class="schedule-filters">${mode==="calendar"?`<label>類型 <select id="schedule-kind"><option value="">全部</option>${filterChoices([["solo","行事曆工作"],["task","專案工作"],["personnel","人員安排"]],filter.kind)}</select></label>`:""}<label>專案 <select id="schedule-project"><option value="">全部專案</option>${filterChoices(projects.map(p=>[p.id,p.title]),filter.project)}</select></label>
     <label>${mode==="calendar"?"人員":"主責"} <select id="schedule-owner"><option value="">全體人員</option>${filterChoices(Object.entries(members),filter.owner)}</select></label>
     ${mode==="calendar"&&filter.kind==="personnel"?"":`<label><input type="checkbox" id="schedule-urgent-filter" ${filter.urgent?"checked":""}> 只看臨時工作</label>`}</div></div>`;
   if(mode==="calendar") {
-    const personnel = filter.kind==="task" || (filter.urgent && filter.kind!=="personnel") ? [] : arrangements
+    const personnel = ["solo","task"].includes(filter.kind) || (filter.urgent && filter.kind!=="personnel") ? [] : arrangements
       .filter(item=>item.start<=last && item.due>=first &&
         (!filter.project || item.project===filter.project) && (!filter.owner || item.people.includes(filter.owner)))
       .map(item=>({...item,arrangement:true}));
-    const events = [...(filter.kind==="personnel"?[]:scheduled),...personnel]
+    const events = [...(filter.kind==="personnel"?[]:scheduled.filter(t=>!filter.kind || !!t.calendarOnly===(filter.kind==="solo"))),...personnel]
       .sort((a,b)=>a.start?.localeCompare(b.start || b.due) ?? a.due.localeCompare(b.start || b.due));
     return heading + (arrangementsUnavailable?'<p class="empty">目前無法載入人員安排。</p>':"") +
       renderCalendar({month,first,last,count,scheduled:events,selectedTaskId,projectName,members,write,canEdit,canArrange,esc});
