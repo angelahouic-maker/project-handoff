@@ -1008,3 +1008,13 @@ body:has(.ms-present) {overflow:hidden}
   .ms-side,.ms-gallery {gap:4px}
   .ms-side span {font-size:10px;bottom:0;left:0}
 }
+
+main:has(.map-box) {
+  max-width: 100%;
+  padding-inline: 16px;
+}
+
+.map-box:not(.map-full) .map-scroll {
+  height: 85vh;
+  max-height: 85vh;
+}
