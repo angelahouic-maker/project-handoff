@@ -388,7 +388,7 @@ export function createProjectAtlas({
     const points = stages.flatMap(([phase,stage]) =>
       (stage.checks ?? []).map(c => ({...c, phase, milestone:stage.milestone})));
     const annual = atlas(project).years?.[year];
-    return { tasks, points, moments:annual?.moments??[], docs:atlas(project).documents ?? [], logs:projectLogs(project) };
+    return { tasks, points, moments:(annual?.moments??[]).filter(m=>!m.atlasTrash), docs:atlas(project).documents ?? [], logs:projectLogs(project) };
   }
   function editIndicator(project, groupId, id) {
     if (!project || project.overviewOnly || !context().canEdit(project.id)) return;
@@ -444,6 +444,10 @@ export function createProjectAtlas({
     for (const [key,items] of Object.entries(sources(project,section,group,val("year")))) {
       k[key] = [...new Set(fields.getAll(key))];
       if (k[key].some(ref=>!items.some(item=>item.id===ref))) throw Error("關聯項目已變更，請重新開啟表單。");
+    }
+    if (id) {
+      const archived = (year.moments ?? []).filter(m => m.atlasTrash && list[index].moments?.includes(m.id));
+      k.moments.push(...archived.map(m => m.id));
     }
     if (id) list[index]=k;
     else list.push(k);
@@ -535,6 +539,7 @@ export function createProjectAtlas({
       }).join("");
       return `<article class="milestone-card" data-milestone="${esc(key)}">
         <div class="atlas-row"><strong>${entry.groupId?"里程碑":"分項共用"}　${esc(entry.milestone||"既有查核點")}　${esc(prettyDate(entry.targetDate))}</strong>
+        ${pill(flowReview(project,section,key).label)}
         <div class="atlas-inline">${action("stage","編輯里程碑",key)}${action("check","＋ 查核點",key)}</div></div>
         ${entry.story?`<p>${esc(entry.story)}</p>`:""}
         ${body?`<div class="kpi-scroll"><table><thead><tr><th>查核點</th><th>預定日期</th><th>關聯 KPI</th><th>實測值</th><th>查核狀態</th><th>佐證</th></tr></thead><tbody>${body}</tbody></table></div>`:"<p>尚未建立查核點。</p>"}</article>`;
@@ -1082,8 +1087,166 @@ export function createProjectAtlas({
       t = Number(m.target);
     return (m.rule === "gte" ? a >= t : m.rule === "lte" ? a <= t : a === t) ? "達標" : "未達標";
   }
+  // Flow milestones are projections. Only standalone journal entries live in moments.
+  function flowReview(project, section, key) {
+    const stage = section.stages[key];
+    const points = stage.checks ?? [];
+    const groups = branches(section).filter(g => !stage.groupId || g.id === stage.groupId);
+    const jobs = relatedWork(project, section, key);
+    const logs = projectLogs(project);
+    const docs = atlas(project).documents ?? [];
+    const rows = points.map(point => {
+      const work = jobs.filter(j => linkedIds(j.item).includes(point.id)).map(j => j.task);
+      const kpis = groups.flatMap(indicators).filter(k => k.points?.includes(point.id));
+      const records = logs.filter(l => l.id === point.record || work.some(t => t.id === l.task) ||
+        kpis.some(k => k.logs?.includes(l.id)));
+      const files = docs.filter(d => work.some(t => t.id === d.task) || kpis.some(k => k.docs?.includes(d.id)));
+      const links = [...(point.files ?? []), ...work.flatMap(t => t.links ?? [])].filter(f => httpsLink(f.url));
+      const proof = [
+        ...records.map(l => linkButton("log",l.title || l.date,l.id)),
+        ...files.map(documentLink),
+        ...links.map(f => `<a target="_blank" rel="noopener noreferrer" href="${esc(httpsLink(f.url))}">${esc(f.name || "交付檔案")} ↗</a>`)
+      ];
+      return {point,work,kpis,proof,records};
+    });
+    const work = [...new Set(rows.flatMap(row => row.work))];
+    const kpis = [...new Set(rows.flatMap(row => row.kpis))];
+    const passed = points.filter(c => c.status === "passed").length;
+    const finished = work.filter(t => t.phase === "done").length;
+    let label = "待查核";
+    if (!points.length) label = "待設查核點";
+    else if (points.some(c => c.status === "retry")) label = "待補正";
+    else if (rows.some(r => !r.work.length || !r.kpis.length)) label = "待關聯工作或 KPI";
+    else if (finished < work.length) label = "執行中";
+    else if (kpis.some(k => result(k) !== "達標")) label = "待驗證";
+    else if (rows.some(r => !r.proof.length)) label = "待補佐證";
+    else if (passed === points.length) label = "已達成";
+    if (stage.targetDate && stage.targetDate < dateKey() && label !== "已達成") label = "已逾期 · " + label;
+    const summary = `工作 ${finished}/${work.length} ｜ ${scoreLabel(kpis)} ｜ 查核 ${passed}/${points.length}`;
+    return {rows, label, summary};
+  }
+
+  function flowStories(year) {
+    return (year?.sections ?? []).flatMap(section =>
+      Object.entries(section.stages ?? {}).filter(([,s]) => s.milestone).map(([key,stage]) => ({
+        section, key, stage, id: "flow:" + JSON.stringify([section.id,key]),
+        title: stage.milestone, date: stage.targetDate || "", rule:"text"
+      })));
+  }
+
+  function reviewCard(project, entry, writable) {
+    const {stage,section,key} = entry;
+    const group = branches(section).find(g => g.id === stage.groupId);
+    const review = flowReview(project,section,key);
+    const mediaLogs = [...new Set(review.rows.flatMap(r => r.records))];
+    return `<article class="stack">
+      <small>${esc(selection.year)} 年 · ${esc(section.name)} ／ ${esc(group?.name || "分項共用")}</small>
+      <div class="atlas-row"><h2>${esc(entry.title)}</h2>${pill(review.label)}</div>
+      <p>預定日期　${esc(prettyDate(entry.date) || "待定")}</p>
+      <p>${esc(stage.story)}</p><strong>${esc(review.summary)}</strong>
+      ${review.rows.map(({point,work,kpis,proof}) => `<section class="atlas-panel atlas-pad stack">
+        <b>${esc(point.target)}　${pill(checksLabel(point.status))}</b>
+        <div>關聯工作　${work.map(t => esc(t.title)+(t.phase==="done"?" ✓":"")).join("、") || "尚未關聯"}</div>
+        <div>預期產出　${kpis.map(k => linkButton("kpi-focus",
+          [k.name,operators[k.op],k.target,k.unit,"／ 實測",k.actual === "" ? "待填" : k.actual,result(k)].join(" "), k.id)).join("　") || "尚未關聯"}</div>
+        <div>工作紀錄與佐證　${proof.join("　") || "待補佐證"}</div>
+        <div>查核結果　${esc(point.actual || "待填")}</div>
+        ${linkButton("kpi-check","查看查核點",point.id)}
+      </section>`).join("") || "請在子項的「里程碑與查核」新增查核點。"}
+      ${mediaLogs.flatMap(l => (l.media ?? []).map(f => visual(f,l))).join("")}
+      ${writable ? binButton("move","從圖鑑移除",selection.year,entry.id) : ""}
+    </article>`;
+  }
+
+  function binButton(action,label,y,id="") {
+    return control("bin-"+action,label,JSON.stringify([selection.project,y,id]));
+  }
+
+  function recyclePanel(data) {
+    const rows = [];
+    const admin = context().admin;
+    function row(y,id,title,locked=false) {
+      rows.push(`<div class="atlas-row"><span>${esc(y)} 年 · ${esc(title)}</span>
+        <div class="atlas-inline">${locked ? "請先復原年度" : binButton("restore","復原",y,id)}
+        ${admin ? binButton("purge","永久刪除",y,id) : ""}</div></div>`);
+    }
+    for (const [y,year] of Object.entries(data.years ?? {})) {
+      const locked = year.atlasTrash === true;
+      if (locked) row(y,"","年度卡片（含 "+(year.moments?.length || 0)+" 筆獨立歷程）");
+      for (const m of year.moments ?? []) if (m.atlasTrash) row(y,m.id,m.title,locked);
+      for (const m of flowStories(year)) if (m.stage.atlasTrash) row(y,m.id,"流程顯示項目 · "+m.title,locked);
+    }
+    return `<details class="atlas-panel atlas-pad"><summary>圖鑑回收區（${rows.length}）</summary>
+      ${rows.join("") || "回收區目前是空的。"}</details>`;
+  }
+
+  let savingBin = false;
+  async function changeBin(action, payload) {
+    const [projectId,y,id] = JSON.parse(payload);
+    const ctx = context();
+    const project = ctx.projects.find(p => p.id === projectId);
+    if (savingBin || !project || projectId !== selection.project || project.overviewOnly ||
+        !ctx.canEdit(projectId) || !["move","restore","purge"].includes(action)) throw Error("請重新開啟圖鑑。");
+    const purge = action === "purge";
+    if (purge && !ctx.admin) throw Error("永久刪除限管理員操作。");
+    const expected = ctx.version(project.team, project.id);
+    if (expected == null) throw Error("請重新整理後再試。");
+    const data = structuredClone(atlas(project));
+    const year = data.years?.[y];
+    if (!year) throw Error("年度已變更，請重新整理。");
+    const flow = flowStories(year).find(m => m.id === id);
+    const target = id ? flow?.stage ?? year.moments?.find(m => m.id === id) : year;
+    if (!target || target.atlasHidden || Boolean(target.atlasTrash) !== (action !== "move"))
+      throw Error("項目已變更，請重新整理。");
+    if (id && year.atlasTrash && !purge) throw Error("請先復原年度。");
+    const name = id ? flow?.title ?? target.title : y+" 年度卡片";
+    const affected = (year.moments ?? []).filter(m => !id || m.id === id);
+    const ids = new Set(affected.map(m => m.id));
+    const refs = Object.values(data.years).flatMap(annualGroups).flatMap(indicators)
+      .filter(k => k.moments?.some(ref => ids.has(ref)));
+    if (action === "restore") {
+      delete target.atlasTrash;
+    } else {
+      const message = [purge ? "永久刪除後無法從回收區復原。" : "移至圖鑑回收區？",name];
+      if (!id) message.push("包含本年度所有獨立歷程（含先前單獨移除者）共 "+affected.length+" 筆。",...affected.map(m=>m.title));
+      if (purge && refs.length) message.push("會解除 "+refs.length+" 個 KPI 的歷程引用。");
+      if (!id || flow) message.push("流程來源只移除圖鑑顯示。共用年度目標、分項、工作及查核資料保留。");
+      message.push("原始工作紀錄與附件檔案保留。");
+      if (!confirm(message.join("\n"))) return;
+      if (!purge) target.atlasTrash = true;
+      else {
+        for (const k of refs) k.moments = k.moments.filter(ref => !ids.has(ref));
+        year.moments = (year.moments ?? []).filter(m => !ids.has(m.id));
+        if (!id || flow) {
+          delete target.atlasTrash;
+          target.atlasHidden = true;
+          if (!id) for (const m of flowStories(year)) {
+            delete m.stage.atlasTrash;
+            m.stage.hiddenByYear = true;
+          }
+        }
+      }
+    }
+    savingBin = true;
+    try {
+      await save(project,data,String(expected));
+      if (selection.project === projectId) {
+        if (action === "restore") selection.year = y;
+        journalId = action === "restore" ? id : "";
+        journalTab = "story";
+      }
+      render();
+    } finally {
+      savingBin = false;
+    }
+  }
+
+
   function storyPanel(project, year, writable) {
-    const list = [...(year?.moments ?? [])].sort((a, b) => a.date.localeCompare(b.date));
+    const list = [
+      ...(year?.moments ?? []).filter(m => !m.atlasTrash),
+      ...flowStories(year).filter(m => !m.stage.atlasTrash && !m.stage.atlasHidden && !m.stage.hiddenByYear)
+    ].sort((a,b) => (a.date || "").localeCompare(b.date || ""));
     const m = list.find((r) => r.id === journalId) || list.at(-1);
     const record = m && projectLogs(project).find((l) => l.id === m.log);
     const doc = m && atlas(project).documents?.find((d) => d.id === m.doc);
@@ -1099,7 +1262,7 @@ export function createProjectAtlas({
     );
     return `<section class="atlas-panel atlas-pad stack"><div class="atlas-row"><div class="atlas-inline">
  ${control("story-tab", "里程碑歷程", "story", journalTab === "story")}${control("story-tab", "量化查核點", "check", journalTab === "check")}</div>
- ${writable ? control("moment", "＋ 新增里程碑") : ""}</div>
+ ${writable ? control("moment", "＋ 補登獨立歷程") : ""}</div>
  ${
    journalTab === "check"
      ? `<div class="atlas-table"><table><thead><tr><th>年度項目</th><th>目標／實測</th><th>狀態</th></tr></thead><tbody>
@@ -1113,12 +1276,12 @@ export function createProjectAtlas({
  ${checks.map(([s, phase, c]) => `<tr><td>${esc(s)} · ${esc(phase)}</td><td>${esc(c.target)} ／ ${esc(c.actual || "待填")}</td><td>${pill(checksLabel(c.status))}</td></tr>`).join("")}</tbody></table>${!checks.length && !list.some((r) => r.rule !== "text") ? "尚無數值里程碑或工作查核點。" : ""}</div>`
      : m
        ? `<div class="journal">
- <div>${list.map((r) => control("pick-story", r.date.slice(5).replace("-", "/") + "　" + r.title, r.id, r.id === m.id)).join("")}</div>
- <article><div class="atlas-row"><h2>${esc(m.title)}</h2>${pill(score(m))}</div><small>${esc(prettyDate(m.date))}　${esc(m.place)}</small>
+ <div>${list.map((r) => control("pick-story", (r.date ? r.date.slice(5).replace("-", "/") : "待定") + (r.stage ? " · 流程　" : " · 紀錄　") + r.title, r.id, r.id === m.id)).join("")}</div>
+ ${m.stage ? reviewCard(project,m,writable) : `<article><div class="atlas-row"><h2>${esc(m.title)}</h2>${pill(score(m))}</div><small>${esc(prettyDate(m.date))}　${esc(m.place)}</small>
  ${relatedKpis.map(k=>linkButton("kpi-focus",k.name+" · "+result(k),k.id)).join("　")}
  ${m.file ? visual(m.file) : ""}${(record?.media ?? []).map((file) => visual(file, record)).join("")}
  <p class="atlas-text">${esc(m.story)}</p><p>${metric(m)}</p>${m.rule !== "text" ? esc(m.evidence) : ""}
- <div class="atlas-inline">${record ? linkButton("log", "來源工作紀錄 ↗", record.id) : m.log ? "原紀錄已移除" : ""}${doc ? documentLink(doc) : ""}${writable ? linkButton("moment", "編輯里程碑", m.id) : ""}</div></article></div>`
+ <div class="atlas-inline">${record ? linkButton("log", "來源工作紀錄 ↗", record.id) : m.log ? "原紀錄已移除" : ""}${doc ? documentLink(doc) : ""}${writable ? linkButton("moment", "編輯里程碑", m.id) + binButton("move","刪除里程碑",selection.year,m.id) : ""}</div></article>`}</div>`
        : "<p>本年度尚無里程碑。可自行新增，或從工作紀錄簿收錄。</p>"
  }</section>`;
   }
@@ -1130,6 +1293,9 @@ export function createProjectAtlas({
     const data = atlas(project);
     const all = Object.values(data.years ?? {}).flatMap((y) => y.moments ?? []);
     const old = all.find((r) => (id ? r.id === id : log && r.log === log.id));
+    if (old && Object.values(data.years ?? {}).some(a => (a.atlasTrash || a.atlasHidden) && a.moments?.includes(old)))
+      throw Error("請先復原來源年度。");
+    if (old?.atlasTrash) throw Error("此筆歷程在回收區，請先復原。");
     const m = old ?? {
       title: log?.title,
       date: log?.date,
@@ -1186,7 +1352,11 @@ export function createProjectAtlas({
         "evidence",
       ].map((k) => [k, v(k)]),
     );
+    if (data.years[y]?.atlasTrash || data.years[y]?.atlasHidden)
+      throw Error("請先復原年度或重新設定該年度。");
     item.id = v("id") || crypto.randomUUID();
+    if (v("id") && !Object.values(data.years).some(a => a.moments?.some(m => m.id === item.id && !m.atlasTrash && !a.atlasTrash)))
+      throw Error("此筆歷程已移除，請重新整理。");
     for (const year of Object.values(data.years)) {
       const old = year.moments?.find((r) => r.id === item.id);
       if (item.log && year.moments?.some((r) => r.log === item.log && r.id !== item.id))
@@ -1273,11 +1443,11 @@ export function createProjectAtlas({
     const data = atlas(project);
     const stages = phaseList(data);
     const planYears = data.years ?? {};
-    const displayedYears = years(project);
-    if (!displayedYears.length) displayedYears.push(yearNow());
+    const displayedYears = years(project).filter(y => !planYears[y].atlasTrash && !planYears[y].atlasHidden);
+    const hasYears = displayedYears.length > 0;
     if (!displayedYears.includes(selection.year))
-      selection.year = displayedYears.includes(yearNow()) ? yearNow() : displayedYears.at(-1);
-    const year = planYears[selection.year];
+      selection.year = displayedYears.includes(yearNow()) ? yearNow() : displayedYears.at(-1) || yearNow();
+    const year = hasYears ? planYears[selection.year] : undefined;
     const sections = year?.sections ?? [];
     if (!sections.some((item) => item.id === selection.section)) selection.section = sections[0]?.id ?? "";
     const section = sections.find((item) => item.id === selection.section);
@@ -1343,12 +1513,14 @@ export function createProjectAtlas({
           .map(
             (
               y,
-            ) => `<button class="atlas-year atlas-panel" type="button" data-command="atlas-year" data-id="${esc(y)}" aria-pressed="${y === selection.year}">
-        <strong>${esc(y)} 年</strong>${esc(planYears[y]?.milestone || "待設定")}<small>${esc(planYears[y]?.state)}</small></button>`,
+            ) => `<div class="stack"><button style="width:100%" class="atlas-year atlas-panel" type="button" data-command="atlas-year" data-id="${esc(y)}" aria-pressed="${y === selection.year}">
+        <strong>${esc(y)} 年</strong>${esc(planYears[y]?.milestone || "待設定")}<small>${esc(planYears[y]?.state)}</small></button>${writable ? binButton("move","刪除年度",y) : ""}</div>`,
           )
           .join("")}</div>
         ${year?.result ? `<p class="atlas-text">年度成果　${esc(year.result)}</p>` : ""}
         </section>
+        ${writable ? recyclePanel(data) : ""}
+        ${!hasYears ? "<p>目前沒有可顯示的年度，可由回收區復原或至編輯圖鑑設定年度。</p>" : `
         ${yearReport(project,year)}
         ${storyPanel(project, year, writable)}
         <section class="atlas-panel atlas-pad">
@@ -1373,6 +1545,7 @@ export function createProjectAtlas({
         }</section>`
           : "<p>請先新增分項，再新增子項及查核點。</p>"
       }
+      `}
       <div>
       <section class="atlas-panel atlas-pad"><div class="atlas-row"><h2>計畫書與報告</h2>${writable ? linkButton("report", "＋ 上傳檔案") : ""}</div>
       ${docs.map((d) => `<div class="atlas-row file-row">${documentLink(d)}${d.file && (d.file.type === "application/pdf" || context().mediaTypes.includes(d.file.type)) ? linkButton("preview", "預覽", d.id) : ""}${writable ? linkButton("new-version", "新增版本", d.id) : ""}</div>`).join("") || "尚未加入文件"}</section></div>
@@ -1621,6 +1794,12 @@ export function createProjectAtlas({
     } else if (extras.includes(kind)) {
       await updateExtra(kind, { year, id, data, fields, val, project });
     } else if (kind === "settings") {
+      if (year.atlasTrash) throw Error("此年度在圖鑑回收區，請先復原或選擇其他年度。");
+      if (year.atlasHidden) {
+        if(!confirm("是否重新顯示此年度的共用流程資料？已永久刪除的獨立歷程無法復原。")) throw Error("已取消。");
+        delete year.atlasHidden;
+        for (const m of flowStories(year)) delete m.stage.hiddenByYear;
+      }
       if (project.archive) data.linked = val("linked");
       data.tags = val("tags");
       data.category = val("category");
@@ -1760,6 +1939,7 @@ export function createProjectAtlas({
   }
 
   async function command(action, id) {
+    if (action.startsWith("bin-")) return changeBin(action.slice(4),id);
     if (action==="panel"){
       selection.panel=id;
       if(id==="budget") map.full=false;
@@ -1785,6 +1965,9 @@ export function createProjectAtlas({
     if (action.startsWith("kpi-") && activeProject && !activeProject.overviewOnly) {
       const sections = atlas(activeProject).years?.[selection.year]?.sections ?? [];
       if (action==="kpi-moment") {
+        const annual = atlas(activeProject).years?.[selection.year];
+        if (annual?.atlasTrash || annual?.atlasHidden || annual?.moments?.find(m => m.id === id)?.atlasTrash)
+          throw Error("這筆圖鑑歷程已移除。");
         journalTab="story";
         journalId=id;
         selection.check="";
