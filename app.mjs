@@ -1,7 +1,7 @@
 import {countdown,createBudget,formalDates} from "./planning.mjs?v=matrix1";
 import {unzipSync} from "./vendor/outline-zip.mjs";
 import {createResources} from "./resources.mjs?v=atlas-next-1";
-import {createProjectAtlas} from "./project-atlas.mjs?v=matrix1";
+import {createProjectAtlas} from "./project-atlas.mjs?v=atlas1230";
 import {arrangementList,upcomingArrangements} from "./arrangements.mjs?v=20261217-arrangements";
 import { renderSignupName } from "./member-signup.mjs";
 import {canViewFunding,openProjectFunding,saveProjectFunding} from "./project-funding.mjs";
@@ -3380,7 +3380,7 @@ const atlasView = createProjectAtlas({
     memberName, role, badge, card, workTools, newTask, cloudEnabled, breakdown,picker,assignable:id=>roster(state,archiveById(id)?.team??projectTeam(id)),branchFor,
     store:cloud?.storage.from("handoff-atlas-files-v2"),
     putLocalMedia, getLocalMedia, mediaTypes,
-    teams:state.teams, decisions:state.decisions, canEdit:atlasWritable,
+    teams:state.teams, decisions:state.decisions, canEdit:atlasWritable,admin:isAdmin(state,role),
     version:(team,id) => archiveById(id)?.revision??(cloudEnabled ? versions.get(team) : (projectById(id)?.atlas?.revision ?? 0))
   }),
   esc, dateKey, modal, formBody, render, readMedia:fetchAttachment,
