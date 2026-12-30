@@ -988,16 +988,106 @@ export function createProjectAtlas({
     );
   }
 
-  function nextCheck(project, year, upcomingOnly = false) {
-    const selectedYears = Object.entries(atlas(project).years ?? {}).filter(([key]) => !year || key === year);
-    return selectedYears
-      .flatMap(([, item]) =>
-        item.sections.flatMap((section) =>
-          Object.values(section.stages).flatMap((stage) => stage.checks ?? []),
-        ),
-      )
-      .filter((point) => point.due && point.status !== "passed" && (!upcomingOnly || upcoming(point)))
-      .sort((a, b) => a.due.localeCompare(b.due))[0];
+  function visibleYears(project) {
+    const data = atlas(project);
+    return years(project).filter(y => !data.years[y].atlasTrash && !data.years[y].atlasHidden);
+  }
+
+  // Each card uses one reporting year for its indicator totals and its next check.
+  function cardSummary(project) {
+    const dates = visibleYears(project);
+    const data = atlas(project);
+    const points = [];
+    const candidates = filters.year ? dates.filter(y => y === filters.year) : dates;
+    for (const y of candidates) {
+      for (const section of data.years[y].sections ?? []) {
+        for (const stage of Object.values(section.stages ?? {})) {
+          if (stage.atlasTrash || stage.atlasHidden || stage.hiddenByYear) continue;
+          for (const c of stage.checks ?? []) {
+            if (c.due && c.status !== "passed" && !data.cardOmissions?.includes(c.id))
+              points.push({ ...c, year:y });
+          }
+        }
+      }
+    }
+    points.sort((a,b) => a.due.localeCompare(b.due));
+    const today = dateKey();
+    const future = points.find(c => c.due >= today);
+    const next = future ?? points.at(-1);
+    const populated = candidates.filter(y => {
+      const annual = data.years[y];
+      return annual.milestone || annualGroups(annual).some(g => indicators(g).length) ||
+        annual.moments?.some(m => !m.atlasTrash) || flowStories(annual).some(m =>
+          !m.stage.atlasTrash && !m.stage.atlasHidden && !m.stage.hiddenByYear);
+    });
+    const pool = populated.length ? populated : candidates;
+    const y = next?.year ?? pool.find(y => Number(y) >= Number(yearNow())) ?? pool.at(-1);
+    return {dates,y,next,soon:Boolean(future && upcoming(future)),late:points.filter(c=>c.due<today).length};
+  }
+
+  function cardBin(projects) {
+    const rows = [];
+    for (const p of projects) {
+      if (p.overviewOnly || !context().canEdit(p.id)) continue;
+      const data = atlas(p);
+      const restore = (label,action,id) => rows.push(
+        `<div class="atlas-row"><span>${esc(p.title)} · ${esc(label)}</span>${control(action,"復原",id)}</div>`
+      );
+      if (data.cardTrash) {
+        restore("整張圖鑑卡片","card-restore",p.id);
+        continue;
+      }
+      for (const [y,year] of Object.entries(data.years ?? {})) {
+        if (year.atlasTrash) {
+          restore(y+" 年度","bin-restore",JSON.stringify([p.id,y,""]));
+          continue;
+        }
+        if (year.atlasHidden) continue;
+        for (const s of year.sections ?? []) for (const m of Object.values(s.stages ?? {})) {
+          for (const c of m.checks ?? []) if (data.cardOmissions?.includes(c.id))
+            restore(y+" 年 · "+c.target,"card-show",JSON.stringify([p.id,c.id]));
+        }
+      }
+    }
+    return `<details class="atlas-panel atlas-pad"><summary>首頁回收區（${rows.length}）</summary>
+      ${rows.join("") || "尚無已移除的卡片、年度或查核摘要。"}</details>`;
+  }
+
+  async function updateCard(action,token) {
+    const ctx = context();
+    const single = action === "omit" || action === "show";
+    const [id,pointId] = single ? JSON.parse(token) : [token];
+    const p = ctx.projects.find(item => item.id === id);
+    if (savingBin || !p || p.overviewOnly || !ctx.canEdit(id) ||
+        !["omit","show","remove","restore"].includes(action)) throw Error("請重新開啟專案圖鑑。");
+    const expected = ctx.version(p.team,p.id);
+    if (expected == null) throw Error("請重新整理後再試。");
+    const data = structuredClone(atlas(p));
+    data.years ??= {};
+    if (single) {
+      const hidden = new Set(data.cardOmissions ?? []);
+      if (action === "omit") {
+        const point = cardSummary(p).next;
+        if (!point || point.id !== pointId) throw Error("查核點已更新，請重新整理。");
+        if (!confirm("從首頁移除「"+point.target+"」？\n此項將退出首頁查核統計，流程與行事曆仍可查閱。")) return;
+        hidden.add(pointId);
+      } else hidden.delete(pointId);
+      data.cardOmissions = [...hidden];
+    } else if (action === "remove") {
+      if (!confirm("將「"+p.title+"」整張卡片移至首頁回收區？\n所有共用此圖鑑的成員都會看到變更。專案流程與工作資料保留。")) return;
+      data.cardTrash = true;
+    } else delete data.cardTrash;
+    savingBin = true;
+    try {
+      await save(p,data,String(expected));
+      if (action === "restore" || action === "show") {
+        filters.year = filters.query = filters.metric = filters.team = filters.status = "";
+        sourceMode = "all";
+      }
+      render();
+    } finally {
+      savingBin = false;
+    }
   }
 
   function cover(project) {
@@ -1185,13 +1275,14 @@ export function createProjectAtlas({
     const [projectId,y,id] = JSON.parse(payload);
     const ctx = context();
     const project = ctx.projects.find(p => p.id === projectId);
-    if (savingBin || !project || projectId !== selection.project || project.overviewOnly ||
+    if (savingBin || !project || (selection.project && projectId !== selection.project) || project.overviewOnly ||
         !ctx.canEdit(projectId) || !["move","restore","purge"].includes(action)) throw Error("請重新開啟圖鑑。");
     const purge = action === "purge";
     if (purge && !ctx.admin) throw Error("永久刪除限管理員操作。");
     const expected = ctx.version(project.team, project.id);
     if (expected == null) throw Error("請重新整理後再試。");
     const data = structuredClone(atlas(project));
+    if (!selection.project && (id || action === "purge")) throw Error("請開啟圖鑑內頁。");
     const year = data.years?.[y];
     if (!year) throw Error("年度已變更，請重新整理。");
     const flow = flowStories(year).find(m => m.id === id);
@@ -1230,6 +1321,11 @@ export function createProjectAtlas({
     savingBin = true;
     try {
       await save(project,data,String(expected));
+      if (!selection.project && action === "restore") {
+        filters.year = y;
+        filters.metric = filters.team = filters.status = filters.query = "";
+        sourceMode = "all";
+      }
       if (selection.project === projectId) {
         if (action === "restore") selection.year = y;
         journalId = action === "restore" ? id : "";
@@ -1376,14 +1472,17 @@ export function createProjectAtlas({
     location.hash = "atlas";
   }
   function library() {
-    const { projects, teams } = context();
-    const possibleYears = [...new Set(projects.flatMap(years).concat(yearNow()))].sort();
+    const { projects:allProjects, teams, canEdit } = context();
+    const projects = allProjects.filter(p => !atlas(p).cardTrash);
+    const possibleYears = [...new Set(projects.flatMap(visibleYears))].sort((a,b)=>Number(a)-Number(b));
+    if (!possibleYears.includes(filters.year)) filters.year = "";
+    const summaries = new Map(projects.map(p => [p,cardSummary(p)]));
     const scoped = projects.filter((project) => {
       if ((sourceMode === "live" && project.archive) || (sourceMode === "history" && !project.archive))
         return false;
-      const dates = years(project);
+      const {dates} = summaries.get(project);
       return (
-        (!filters.year || (dates.length ? dates.includes(filters.year) : filters.year === yearNow())) &&
+        (!filters.year || dates.includes(filters.year)) &&
         (!filters.team || project.team === filters.team) &&
         (!filters.status || projectStatus(project) === filters.status) &&
         (!filters.query ||
@@ -1396,7 +1495,7 @@ export function createProjectAtlas({
       filters.metric === "help"
         ? projectHelp(project)
         : filters.metric === "due"
-          ? Boolean(nextCheck(project, filters.year, true))
+          ? summaries.get(project).soon
           : true,
     );
     const metric = (
@@ -1410,24 +1509,31 @@ export function createProjectAtlas({
       `<label>${label}<select data-atlas-filter="${name}">${opts(items, value)}</select></label>`;
     const cards = visible
       .map((project) => {
-        const next = nextCheck(project, filters.year);
-        const y = filters.year || (years(project).includes(yearNow()) ? yearNow() : years(project).at(-1));
+        const {dates,y,next,late} = summaries.get(project);
+        const editable = !project.overviewOnly && canEdit(project.id);
+        const annual = atlas(project).years?.[y];
         const help = projectHelp(project);
         const team = teams.find((item) => item.id === project.team);
         return `<article class="atlas-card atlas-panel" data-command="atlas-project" data-id="${esc(project.id)}">${filters.layout === "cards" ? `<div class="atlas-cover">${cover(project)}</div>` : ""}
         <div class="atlas-card-body"><div class="atlas-inline">${pill(projectStatus(project))}${pill(project.archive ? "獨立歷史專案" : "連結專案流程")}${help ? pill("需主管協助", "amber") : ""}</div>
-          <h2>${esc(project.title)}</h2><p class="atlas-muted">${esc(team?.name ?? "")}${years(project).length ? " · " + esc(years(project).join("、")) + " 年" : ""}</p>
-          ${y&&!project.overviewOnly?`<p>${esc(y)} 年 · ${scoreLabel(annualGroups(atlas(project).years[y]).flatMap(indicators))}</p>`:""}
-          <div class="atlas-next"><small>${next ? "下一個查核點" : "年度里程碑"}</small>
-            <strong>${esc(next?.target || atlas(project).years?.[y]?.milestone || "待設定")}</strong>
+          <h2>${esc(project.title)}</h2><p class="atlas-muted">${esc(team?.name ?? "")}${dates.length ? " · " + esc(dates.join("、")) + " 年" : ""}</p>
+          ${y&&!project.overviewOnly?`<p>${esc(y)} 年 · ${scoreLabel(annualGroups(annual).flatMap(indicators))}</p>`:""}
+          <div class="atlas-next"><small>${next ? (next.due < dateKey() ? "逾期查核點" : "下一個查核點") : y ? "年度里程碑" : "尚無可顯示年度"}</small>
+            <strong>${esc(next?.target || annual?.milestone || (y ? "待設定" : ""))}</strong>
             ${next ? `<span>${esc(prettyDate(next.due))}</span>` : ""}${help ? `<span class="atlas-help-text">${esc(help)}</span>` : ""}</div>
-          ${linkButton("project", "查看計畫 →", project.id)}</div></article>`;
+          ${late ? pill("逾期查核 "+late+" 項","amber") : ""}
+          <div class="atlas-inline">${linkButton("project","查看計畫 →",project.id)}
+          ${editable ? control("card-remove","移除卡片",project.id) : ""}</div>
+          ${editable && y ? `<div class="atlas-inline">
+            ${next?.id ? linkButton("card-omit","移除此查核摘要",JSON.stringify([project.id,next.id])) : ""}
+            ${linkButton("bin-move","刪除 "+y+" 年度",JSON.stringify([project.id,y,""]))}
+          </div>` : ""}</div></article>`;
       })
       .join("");
     return `<div class="atlas"><header class="atlas-heading"><h1>專案圖鑑</h1><p>查看完整計畫、近期查核與場域成果。</p></header>
-      ${libraryTools()}<div class="atlas-metrics">${metric("", scoped.length, "全部計畫", "目前篩選範圍")}
+      ${libraryTools()}${cardBin(allProjects)}<div class="atlas-metrics">${metric("", scoped.length, "全部計畫", "目前篩選範圍")}
         ${metric("help", scoped.filter((project) => projectHelp(project)).length, "需主管協助", "待協調或決策")}
-        ${metric("due", scoped.filter((project) => Boolean(nextCheck(project, filters.year, true))).length, "即將查核", "未來 30 天")}</div>
+        ${metric("due", scoped.filter((project) => summaries.get(project).soon).length, "即將查核", "未來 30 天")}</div>
       <form class="atlas-filters" data-atlas-search>
         ${filter("year", "年度", [["", "全部年度"], ...possibleYears.map((y) => [y, y + " 年"])], filters.year)}
         ${filter("team", "小組", [["", "全部小組"], ...teams.map((team) => [team.id, team.name])], filters.team)}
@@ -1443,7 +1549,7 @@ export function createProjectAtlas({
     const data = atlas(project);
     const stages = phaseList(data);
     const planYears = data.years ?? {};
-    const displayedYears = years(project).filter(y => !planYears[y].atlasTrash && !planYears[y].atlasHidden);
+    const displayedYears = visibleYears(project);
     const hasYears = displayedYears.length > 0;
     if (!displayedYears.includes(selection.year))
       selection.year = displayedYears.includes(yearNow()) ? yearNow() : displayedYears.at(-1) || yearNow();
@@ -1939,6 +2045,7 @@ export function createProjectAtlas({
   }
 
   async function command(action, id) {
+    if (action.startsWith("card-")) return updateCard(action.slice(5),id);
     if (action.startsWith("bin-")) return changeBin(action.slice(4),id);
     if (action==="panel"){
       selection.panel=id;
@@ -2056,7 +2163,7 @@ export function createProjectAtlas({
         journalTab = "story";
         journalId = "";
         if (!projects.some((project) => project.id === id)) return;
-        selection = { project: id, year: filters.year, section: "", stage: "", check: "" };
+        selection = { project: id, year: cardSummary(projects.find(p => p.id === id)).y || "", section: "", stage: "", check: "" };
         break;
       case "year":
         selection.year = id;
