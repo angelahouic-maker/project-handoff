@@ -594,18 +594,20 @@ export function createProjectAtlas({
     const sections = annual?.sections??[];
     const logIds = new Set(groups.flatMap(indicators).flatMap(k=>k.logs));
     const logs = projectLogs(project).filter(l=>logIds.has(l.id));
-    const points = sections.flatMap(s=>Object.values(s.stages??{}).flatMap(stage=>stage.checks??[]));
+    const points = sections.flatMap(s=>Object.values(s.stages??{}).filter(shownStage).flatMap(stage=>stage.checks??[]));
     const docs = latestDocuments(atlas(project)).filter(d=>d.scope==="project"||d.year===selection.year||tasks.some(t=>t.id===d.task));
     return `<details class="atlas-panel atlas-pad annual-review"><summary><strong>年度成果審查模式</strong>　${scoreLabel(groups.flatMap(indicators))} · 工作完成 ${tasks.filter(t=>t.phase==="done").length}/${tasks.length} · 查核通過 ${points.filter(p=>p.status==="passed").length}/${points.length} · 文件 ${docs.length} 份</summary>
-      <h2>${esc(selection.year)} 年 ｜ ${esc(annual?.milestone||"尚未設定年度目標")}</h2>
+      <h2>${esc(selection.year)} 年 ｜ ${esc(annual?.milestone?.trim()||"年度成果與里程碑")}</h2>
+      ${!annual?.milestone?.trim()?`<p>${entries(annual).length?"已依本年度里程碑彙整，年度總目標可另行設定。":"本年度尚無里程碑。"} ${context().canEdit(project.id)?linkButton("settings","設定年度總目標"):""}</p>
+      ${entries(annual).filter(m=>!m.stage).map(m=>`<p>${esc(m.title)} · ${esc(score(m))}</p>`).join("")}`:""}
       ${sections.map(s=>`<h3>${esc(s.name)}</h3>${branches(s).map(g=>outcomeTable(project,s,g,true)).join("")}
-        ${Object.values(s.stages??{}).map(stage=>`<p><b>${esc(stage.milestone)}</b> ${esc(stage.targetDate)}</p>
+        ${Object.values(s.stages??{}).filter(shownStage).map(stage=>`<p><b>${esc(stage.milestone)}</b> ${esc(stage.targetDate)}</p>
           ${(stage.checks??[]).map(p=>`<p>${linkButton("kpi-check",p.target,p.id)}　${esc(p.due)} · ${esc(checks[p.status])} · ${esc(p.actual||"待填實測")}</p>`).join("")}`).join("")}`).join("")}
       ${logs.length?`<h3>實地驗證與成果紀錄</h3>${logs.map(log=>`
         <p>${linkButton("log",log.title,log.id)}　${esc(log.result)}　${esc(log.conclusion)}</p>
-        <div class="phase-media">${(log.media??[]).map(file=>`<figure>${visual(file,log)}</figure>`).join("")}</div>`).join("")}`:""}
+`).join("")}`:""}
       <h3>年度文件與全期計畫書</h3><div class="atlas-inline">${docs.map(documentLink).join("")||"尚未收錄"}</div>
-      <p>下一年度　${esc(atlas(project).years?.[Number(selection.year)+1]?.milestone||"待規劃")}</p></details>`;
+      <p>下一年度　${esc(yearGoal(atlas(project).years?.[Number(selection.year)+1])||"待規劃")}</p></details>`;
   }
 
   const displayLabels={budget:"匡列預算",kpi:"產出 KPI",owner:"主責人員",progress:"工作進度",audit:"里程碑與查核"};
@@ -1212,7 +1214,7 @@ export function createProjectAtlas({
         ...files.map(documentLink),
         ...links.map(f => `<a target="_blank" rel="noopener noreferrer" href="${esc(httpsLink(f.url))}">${esc(f.name || "交付檔案")} ↗</a>`)
       ];
-      return {point,work,kpis,proof,records};
+      return {point,work,kpis,proof,records,attachments:proof.slice(records.length)};
     });
     const work = [...new Set(rows.flatMap(row => row.work))];
     const kpis = [...new Set(rows.flatMap(row => row.kpis))];
@@ -1239,30 +1241,153 @@ export function createProjectAtlas({
       })));
   }
 
-  function reviewCard(project, entry, writable) {
-    const {stage,section,key} = entry;
-    const group = branches(section).find(g => g.id === stage.groupId);
-    const review = flowReview(project,section,key);
-    const mediaLogs = [...new Set(review.rows.flatMap(r => r.records))];
+  const shownStage = stage => !stage.atlasTrash && !stage.atlasHidden && !stage.hiddenByYear;
+  function entries(year) {
+    if (!year || year.atlasTrash || year.atlasHidden) return [];
+    return [...(year.moments??[]).filter(m=>!m.atlasTrash),
+      ...flowStories(year).filter(m=>shownStage(m.stage))]
+      .sort((a,b)=>(a.date||"9999").localeCompare(b.date||"9999"));
+  }
+  function yearGoal(year) {
+    if (!year || year.atlasTrash || year.atlasHidden) return "";
+    if (year.milestone?.trim()) return year.milestone;
+    const list=entries(year);
+    const targets=list.filter(m=>m.stage);
+    if(targets.length) return "流程里程碑 · "+targets[0].title+(targets.length>1?" 等 "+targets.length+" 項":"");
+    return list.length?"獨立歷程 · "+list.length+" 筆":"待設定";
+  }
+  let storyGroup="",storyStatus="",presenting=false,mediaIndex=0;
+  function resetStories(){
+    storyGroup=storyStatus=journalId="";
+    journalTab="story";
+    presenting=false;
+    mediaIndex=0;
+  }
+  function sourceMedia(project,m){
+    const target=m.stage||m;
+    const logs=m.stage?[...new Set(flowReview(project,m.section,m.key).rows.flatMap(r=>r.records))]
+      :projectLogs(project).filter(l=>l.id===m.log);
+    const choices=new Map();
+    function add(file,record,selected=false){
+      if(!file) return;
+      const id=JSON.stringify([record?.id||"",file.id]);
+      choices.set(id,{id,file,record,selected:selected||choices.get(id)?.selected});
+    }
+    add(m.file,null,true);
+    for(const item of m.stage?.media??[]){
+      const record=projectLogs(project).find(l=>l.id===item.ref?.[0]);
+      if(item.file) add(item.file,null,true);
+      else if(record) add(record.media?.find(f=>f.id===item.ref[1]),record,true);
+    }
+    for(const log of logs) for(const file of log.media??[]) add(file,log);
+    for(const file of target.storyUploads??[]) add(file,null,true);
+    const selected=(target.storySelection??[...choices.values()].filter(x=>x.selected).map(x=>x.id))
+      .map(id=>choices.get(id)).filter(Boolean);
+    return {choices,selected};
+  }
+  function editDisplay(project,id){
+    const m=entries(atlas(project).years?.[selection.year]).find(x=>x.id===id);
+    if(!m || project.overviewOnly || !context().canEdit(project.id)) throw Error("請重新開啟里程碑。");
+    const {choices,selected}=sourceMedia(project,m);
+    const hidden={project:project.id,id,year:selection.year,expected:context().version(project.team,project.id)};
+    const all=[...new Set([...selected,...choices.values()])];
+    modal("編輯成果摘要與展示影像",formBody(
+      Object.entries(hidden).map(([name,value])=>`<input type="hidden" name="${name}" value="${esc(value)}">`).join("")+
+      area("story","成果摘要",(m.stage||m).story,m.stage?1500:12500)+
+      `<p>勾選展示影像，用上下箭頭調整順序。第一個勾選的項目為主畫面。</p>
+      <div class="ms-options">${all.map(({id,file,record},i)=>`<div class="ms-option">
+        <label><input type="checkbox" name="show" value="${esc(id)}" ${i<selected.length?"checked":""}>
+        ${visual(file,record).replace("autoplay muted playsinline loop controls",'muted playsinline preload="metadata"')}<span>${esc(file.name)}<br><small>${esc(record?record.date+" · "+record.title:"里程碑附件")}</small></span></label>
+        <button type="button" data-order="-1" aria-label="前移">↑</button><button type="button" data-order="1" aria-label="後移">↓</button></div>`).join("")||"尚無可選影像，可在下方加入。"}</div>
+      <label>新增照片或影片（每檔最多 20 MB）<input type="file" name="upload" multiple accept="${context().mediaTypes.join(",")}"></label>`,
+      "儲存展示內容","journal-display"));
+    const form=document.querySelector('form[data-kind="journal-display"]');
+    form?.addEventListener("click",event=>{
+      const button=event.target.closest("[data-order]");
+      if(!button)return;
+      const row=button.closest(".ms-option");
+      if(button.dataset.order==="1")row.nextElementSibling?.after(row);
+      else row.previousElementSibling?.before(row);
+    });
+    if(form) void hydrate(form,new MapForDialog(form));
+  }
+  class MapForDialog extends Map {
+    constructor(form){
+      super();
+      form.closest("dialog").addEventListener("close",()=>{
+        for(const url of this.values()) URL.revokeObjectURL(url);
+        this.clear();
+      },{once:true});
+    }
+  }
+  async function saveDisplay(fields){
+    const project=context().projects.find(p=>p.id===fields.get("project"));
+    if(!project || project.overviewOnly || !context().canEdit(project.id)) throw Error("沒有編輯權限。");
+    const data=structuredClone(atlas(project));
+    const m=entries(data.years?.[fields.get("year")]).find(x=>x.id===fields.get("id"));
+    if(!m || String(context().version(project.team,project.id))!==fields.get("expected")) throw Error("資料已更新，請重新開啟里程碑。");
+    const target=m.stage||m;
+    const {choices}=sourceMedia(project,m);
+    const selected=[...new Set(fields.getAll("show"))];
+    if(selected.some(id=>!choices.has(id))) throw Error("來源影像已異動，請重新選取。");
+    target.story=String(fields.get("story")??"").trim();
+    target.storySelection=selected;
+    const uploads=fields.getAll("upload").filter(file=>file.size);
+
+    if(uploads.some(file=>file.size>20971520 || !context().mediaTypes.includes(file.type))) throw Error("請確認影像格式與大小。");
+    for(const file of uploads){
+      const saved=await storeFile(project,file,"media");
+      (target.storyUploads??=[]).push(saved);
+      selected.push(JSON.stringify(["",saved.id]));
+    }
+    if(new Blob([JSON.stringify(data)]).size>262144)throw Error("圖鑑內容超過 256 KB，請減少文字或附件。");
+    await save(project,data,fields.get("expected"));
+    journalId=m.id;
+    mediaIndex=0;
+  }
+  function gallery(project,m,writable){
+    const {selected}=sourceMedia(project,m);
+    if(mediaIndex>=selected.length)mediaIndex=0;
+    const current=selected[mediaIndex];
+    const thumbs=selected.map((x,i)=>i).filter(i=>i!==mediaIndex).slice(0,3);
+    return `<div class="atlas-row"><b>精選影像　${current?mediaIndex+1+" / "+selected.length:""}</b>
+      <div class="atlas-inline">${selected.length>1?control("photo","上一張",String((mediaIndex+selected.length-1)%selected.length))+control("photo","下一張",String((mediaIndex+1)%selected.length)):""}
+      ${current?control("enlarge","放大"):""}${writable&&!presenting?control("display","管理展示影像與摘要",m.id):""}</div></div>
+      ${current?`<div class="ms-gallery ${thumbs.length?"":"ms-only"}"><div class="ms-main">${visual(current.file,current.record)}</div>
+      <div class="ms-side">${thumbs.map(i=>`<button type="button" data-command="atlas-photo" data-id="${i}" aria-label="${esc(selected[i].file.name)}">
+        ${visual(selected[i].file,selected[i].record).replace("autoplay muted playsinline loop controls",'muted playsinline preload="metadata"')}
+        <span>${selected[i].file.type.startsWith("video/")?"▶ 影片":"照片 "+(i+1)}</span></button>`).join("")}</div></div>
+        <small>${esc(current.file.name)}　${esc(current.record?.title)}</small>`:`<small>尚未選取展示影像</small>`}`;
+  }
+  function reviewCard(project,entry,writable,review){
+    const {stage,section}=entry;
+    const group=branches(section).find(g=>g.id===stage.groupId);
+    const work=[...new Set(review.rows.flatMap(r=>r.work))];
+    const kpis=[...new Set(review.rows.flatMap(r=>r.kpis))];
+    const records=[...new Set(review.rows.flatMap(r=>r.records))];
+    const metrics=[["工作完成",work,t=>t.phase==="done"],["KPI 達標",kpis,k=>result(k)==="達標"],["查核通過",review.rows,r=>r.point.status==="passed"]];
+    const docs=[...new Set(review.rows.flatMap(r=>r.attachments))];
+    const fold=(title,list)=>`<details><summary>${title}　${list.length}</summary>${list.map(x=>`<p>${x}</p>`).join("")||"尚未關聯"}</details>`;
     return `<article class="stack">
-      <small>${esc(selection.year)} 年 · ${esc(section.name)} ／ ${esc(group?.name || "分項共用")}</small>
+      <small>${esc(selection.year)} 年 · ${esc(section.name)} ／ ${esc(group?.name||"分項共用")}</small>
       <div class="atlas-row"><h2>${esc(entry.title)}</h2>${pill(review.label)}</div>
-      <p>預定日期　${esc(prettyDate(entry.date) || "待定")}</p>
-      <p>${esc(stage.story)}</p><strong>${esc(review.summary)}</strong>
-      ${review.rows.map(({point,work,kpis,proof}) => `<section class="atlas-panel atlas-pad stack">
-        <b>${esc(point.target)}　${pill(checksLabel(point.status))}</b>
-        <div>關聯工作　${work.map(t => esc(t.title)+(t.phase==="done"?" ✓":"")).join("、") || "尚未關聯"}</div>
-        <div>預期產出　${kpis.map(k => linkButton("kpi-focus",
-          [k.name,operators[k.op],k.target,k.unit,"／ 實測",k.actual === "" ? "待填" : k.actual,result(k)].join(" "), k.id)).join("　") || "尚未關聯"}</div>
-        <div>工作紀錄與佐證　${proof.join("　") || "待補佐證"}</div>
-        <div>查核結果　${esc(point.actual || "待填")}</div>
-        ${linkButton("kpi-check","查看查核點",point.id)}
-      </section>`).join("") || "請在子項的「里程碑與查核」新增查核點。"}
-      ${mediaLogs.flatMap(l => (l.media ?? []).map(f => visual(f,l))).join("")}
-      ${writable ? binButton("move","從圖鑑移除",selection.year,entry.id) : ""}
+      <small>預定日期　${esc(prettyDate(entry.date)||"待定")}</small>
+      <div class="ms-metrics">${metrics.map(([name,list,match])=>{
+        const n=list.filter(match).length;
+        return `<div>${name}　<b>${list.length?n+" / "+list.length:"未設定"}</b><progress value="${n}" max="${list.length||1}"></progress></div>`;
+      }).join("")}</div>
+      ${gallery(project,entry,writable)}
+      <div><b>成果摘要</b><p class="atlas-text">${esc(stage.story||"尚未填寫")}</p></div>
+      <b>預期產出與查核結果</b>
+      <div class="atlas-table"><table><thead><tr><th>項目</th><th>目標</th><th>實測</th><th>狀態</th></tr></thead><tbody>
+      ${kpis.map(k=>`<tr><td>${presenting?esc(k.name):linkButton("kpi-focus",k.name,k.id)}</td><td>${esc([operators[k.op],k.target,k.unit].join(" "))}</td><td>${esc(k.actual===""?"待填":k.actual)}</td><td>${pill(result(k))}</td></tr>`).join("")}
+      ${review.rows.map(({point})=>`<tr><td>${presenting?"查核點":linkButton("kpi-check","查核點",point.id)}</td><td>${esc(point.target)}</td><td>${esc(point.actual||"待填")}</td><td>${pill(checksLabel(point.status))}</td></tr>`).join("")}
+      </tbody></table>${review.rows.length?"":"待設定查核點"}</div>
+      ${presenting?"":fold("關聯工作",work.map(t=>esc(t.title)+(t.phase==="done"?" ✓":"")))+
+        fold("工作紀錄與佐證",records.map(l=>linkButton("log",l.date+" · "+l.title,l.id)))+
+        fold("成果文件",docs)+(writable?binButton("move","從圖鑑移除",selection.year,entry.id):"")}
     </article>`;
   }
-
   function binButton(action,label,y,id="") {
     return control("bin-"+action,label,JSON.stringify([selection.project,y,id]));
   }
@@ -1353,48 +1478,57 @@ export function createProjectAtlas({
   }
 
 
-  function storyPanel(project, year, writable) {
-    const list = [
-      ...(year?.moments ?? []).filter(m => !m.atlasTrash),
-      ...flowStories(year).filter(m => !m.stage.atlasTrash && !m.stage.atlasHidden && !m.stage.hiddenByYear)
-    ].sort((a,b) => (a.date || "").localeCompare(b.date || ""));
-    const m = list.find((r) => r.id === journalId) || list.at(-1);
-    const record = m && projectLogs(project).find((l) => l.id === m.log);
-    const doc = m && atlas(project).documents?.find((d) => d.id === m.doc);
-    const relatedKpis = annualGroups(year).flatMap(indicators).filter(k=>k.moments?.includes(m?.id));
-    const metric = (r) =>
-      r.rule !== "text"
-        ? `${comparisons.find((x) => x[0] === r.rule)?.[1].slice(-1)} ${esc(r.target)} ${esc(r.unit)}　／　實測 ${r.actual === "" ? "待填" : esc(r.actual + " " + r.unit)}`
-        : esc(r.evidence || "");
-    const checks = (year?.sections ?? []).flatMap((s) =>
-      Object.entries(s.stages ?? {}).flatMap(([key, st]) =>
-        st.checks.map((c) => [s.name, st.milestone||"查核點", c]),
-      ),
-    );
-    return `<section class="atlas-panel atlas-pad stack"><div class="atlas-row"><div class="atlas-inline">
- ${control("story-tab", "里程碑歷程", "story", journalTab === "story")}${control("story-tab", "量化查核點", "check", journalTab === "check")}</div>
- ${writable ? control("moment", "＋ 補登獨立歷程") : ""}</div>
- ${
-   journalTab === "check"
-     ? `<div class="atlas-table"><table><thead><tr><th>年度項目</th><th>目標／實測</th><th>狀態</th></tr></thead><tbody>
- ${list
-   .filter((r) => r.rule !== "text")
-   .map(
-     (r) =>
-       `<tr><td>${control("pick-story", r.title, r.id)}</td><td>${metric(r)}</td><td>${pill(score(r))}</td></tr>`,
-   )
-   .join("")}
- ${checks.map(([s, phase, c]) => `<tr><td>${esc(s)} · ${esc(phase)}</td><td>${esc(c.target)} ／ ${esc(c.actual || "待填")}</td><td>${pill(checksLabel(c.status))}</td></tr>`).join("")}</tbody></table>${!checks.length && !list.some((r) => r.rule !== "text") ? "尚無數值里程碑或工作查核點。" : ""}</div>`
-     : m
-       ? `<div class="journal">
- <div>${list.map((r) => control("pick-story", (r.date ? r.date.slice(5).replace("-", "/") : "待定") + (r.stage ? " · 流程　" : " · 紀錄　") + r.title, r.id, r.id === m.id)).join("")}</div>
- ${m.stage ? reviewCard(project,m,writable) : `<article><div class="atlas-row"><h2>${esc(m.title)}</h2>${pill(score(m))}</div><small>${esc(prettyDate(m.date))}　${esc(m.place)}</small>
- ${relatedKpis.map(k=>linkButton("kpi-focus",k.name+" · "+result(k),k.id)).join("　")}
- ${m.file ? visual(m.file) : ""}${(record?.media ?? []).map((file) => visual(file, record)).join("")}
- <p class="atlas-text">${esc(m.story)}</p><p>${metric(m)}</p>${m.rule !== "text" ? esc(m.evidence) : ""}
- <div class="atlas-inline">${record ? linkButton("log", "來源工作紀錄 ↗", record.id) : m.log ? "原紀錄已移除" : ""}${doc ? documentLink(doc) : ""}${writable ? linkButton("moment", "編輯里程碑", m.id) + binButton("move","刪除里程碑",selection.year,m.id) : ""}</div></article>`}</div>`
-       : "<p>本年度尚無里程碑。可自行新增，或從工作紀錄簿收錄。</p>"
- }</section>`;
+  function storyPanel(project,year,writable){
+    const all=entries(year);
+    const reviews=new Map(all.filter(m=>m.stage).map(m=>[m.id,flowReview(project,m.section,m.key)]));
+    const status=m=>reviews.get(m.id)?.label||score(m);
+    const group=m=>m.section?.id||"standalone";
+    const list=all.filter(m=>(!storyGroup||group(m)===storyGroup)&&(!storyStatus||status(m)===storyStatus));
+    const m=list.find(x=>x.id===journalId)||list.at(-1);
+    if(m?.id!==journalId){journalId=m?.id||"";mediaIndex=0;}
+    if(!m)presenting=false;
+    const pick=r=>control("pick-story",(r.date?r.date.slice(5).replace("-","/"):"待定")+
+      (r.stage?" · 流程　":" · 補登　")+r.title+"　｜ "+status(r),r.id,r===m);
+    const filter=(key,title,values,current)=>`<select aria-label="${title}" data-atlas-filter="${key}">${opts([["",title],...values],current)}</select>`;
+    const bar=presenting?`<div class="atlas-row"><b>${esc(project.title)} · ${esc(selection.year)} 年度</b>
+      <div class="atlas-inline">${control("pick-story","上一筆",list[(list.indexOf(m)+list.length-1)%list.length].id)}
+      ${control("pick-story","下一筆",list[(list.indexOf(m)+1)%list.length].id)}${control("present","結束展示")}</div></div>`:
+      `<div class="atlas-row"><div class="atlas-inline">${control("story-tab","里程碑歷程","story",journalTab==="story")}
+      ${control("story-tab","年度時間軸","timeline",journalTab==="timeline")}
+      ${control("story-tab","量化查核點","check",journalTab==="check")}</div>
+      <div class="atlas-inline">${writable?control("moment","＋ 補登獨立歷程"):""}${m?control("present","成果展示"):""}</div></div>
+      ${journalTab==="check"?"":`<div class="atlas-inline">
+      ${filter("storyGroup","全部分項",[...(year.sections??[]).map(s=>[s.id,s.name]),["standalone","獨立歷程"]],storyGroup)}
+      ${filter("storyStatus","全部狀態",[...new Set(all.map(status))].map(s=>[s,s]),storyStatus)}
+      <small>共 ${list.length} 筆</small>${storyGroup||storyStatus?linkButton("reset-story","清除篩選"):""}</div>`}`;
+    let content="";
+    if(journalTab==="timeline"){
+      const quarters=[1,2,3,4];
+      if(list.some(x=>!x.date))quarters.push(0);
+      content=`<div class="ms-timeline">${quarters.map(q=>`<div><b>${q?"第"+q+"季":"日期待定"}</b>
+        ${list.filter(x=>(x.date?Math.ceil(+x.date.slice(5,7)/3):0)===q).map(pick).join("")||"<small>尚無里程碑</small>"}</div>`).join("")}</div>`;
+    }else if(journalTab==="check"){
+      const rows=all.filter(r=>r.rule && r.rule!=="text").map(r=>`<tr><td>${control("pick-story",r.title,r.id)}</td><td>${esc(comparisons.find(x=>x[0]===r.rule)?.[1])} ${esc(r.target)} ${esc(r.unit)}</td><td>${esc(r.actual===""?"待填":r.actual)}</td><td>${pill(score(r))}</td></tr>`);
+      for(const section of year.sections??[])for(const stage of Object.values(section.stages??{}).filter(shownStage)){
+        for(const c of stage.checks??[])rows.push(`<tr><td>${esc(section.name)} · ${esc(stage.milestone||"查核點")}</td><td>${esc(c.target)}</td><td>${esc(c.actual||"待填")}</td><td>${pill(checksLabel(c.status))}</td></tr>`);
+      }
+      content=`<div class="atlas-table"><table><thead><tr><th>年度項目</th><th>預定目標</th><th>實測</th><th>狀態</th></tr></thead><tbody>${rows.join("")}</tbody></table>${rows.length?"":"尚無量化項目"}</div>`;
+    }else if(m){
+      const doc=atlas(project).documents?.find(d=>d.id===m.doc);
+      const related=annualGroups(year).flatMap(indicators).filter(k=>k.moments?.includes(m.id));
+      const card=m.stage?reviewCard(project,m,writable,reviews.get(m.id)):`<article class="stack">
+        <div class="atlas-row"><h2>${esc(m.title)}</h2>${pill(score(m))}</div>
+        <small>${esc(prettyDate(m.date))}　${esc(m.place)}</small>
+        ${gallery(project,m,writable)}
+        <div><b>成果摘要</b><p class="atlas-text">${esc(m.story||"尚未填寫")}</p></div>
+        ${m.rule&&m.rule!=="text"?`<p>目標 ${esc(comparisons.find(x=>x[0]===m.rule)?.[1])} ${esc(m.target)} ${esc(m.unit)}　／ 實測 ${esc(m.actual===""?"待填":m.actual)}</p>`:""}
+        <p>${esc(m.evidence)}</p>
+        ${related.map(k=>pill(k.name+" · "+result(k))).join("")}
+        ${presenting?"":`<div class="atlas-inline">${m.log?linkButton("log","來源工作紀錄 ↗",m.log):""}${doc?documentLink(doc):""}
+        ${writable?linkButton("moment","編輯里程碑",m.id)+binButton("move","刪除里程碑",selection.year,m.id):""}</div>`}</article>`;
+      content=`<div class="journal">${presenting?"":"<div>"+list.map(pick).join("")+"</div>"}${card}</div>`;
+    }else content=all.length?"沒有符合篩選的歷程。":"本年度尚無里程碑。可從專案流程建立或手動補登。";
+    return `<section class="atlas-panel atlas-pad stack ms-panel ${presenting?"ms-present":""}">${bar}${content}</section>`;
   }
   function checksLabel(status) {
     return checks[status] || "待查核";
@@ -1473,15 +1607,24 @@ export function createProjectAtlas({
       if (item.log && year.moments?.some((r) => r.log === item.log && r.id !== item.id))
         throw Error("此工作紀錄已收錄，請編輯原里程碑。");
       if (old) {
+        if(old.storyUploads) item.storyUploads=old.storyUploads;
+        if(old.storySelection) item.storySelection=old.storySelection.filter(token=>{
+          const [logId,fileId]=JSON.parse(token);
+          return logId ? item.log===logId : fileId!==old.file?.id || (!fields.has("clear")&&!fields.get("upload")?.size);
+        });
         if (old.file && !fields.has("clear")) item.file = old.file;
         year.moments = year.moments.filter((r) => r !== old);
       }
     }
-    if (fields.get("upload")?.size) item.file = await storeFile(project, fields.get("upload"), "media");
+    if (fields.get("upload")?.size) {
+      item.file = await storeFile(project, fields.get("upload"), "media");
+      item.storySelection?.unshift(JSON.stringify(["",item.file.id]));
+    }
     const year = (data.years[y] ??= { milestone: "", sections: [] });
     (year.moments ??= []).push(item);
     await save(project, data, v("expected"));
     focus({ ...project, atlas: data }, null, { year: y });
+    resetStories();
     journalId = item.id;
     journalTab = "story";
     location.hash = "atlas";
@@ -1534,7 +1677,7 @@ export function createProjectAtlas({
           <h2>${esc(project.title)}</h2><p class="atlas-muted">${esc(team?.name ?? "")}${dates.length ? " · " + esc(dates.join("、")) + " 年" : ""}</p>
           ${y&&!project.overviewOnly?`<p>${esc(y)} 年 · ${scoreLabel(annualGroups(annual).flatMap(indicators))}</p>`:""}
           <div class="atlas-next"><small>${next ? (next.due < dateKey() ? "逾期查核點" : "下一個查核點") : y ? "年度里程碑" : "尚無可顯示年度"}</small>
-            <strong>${esc(next?.target || annual?.milestone || (y ? "待設定" : ""))}</strong>
+            <strong>${esc(next?.target || yearGoal(annual) || (y ? "待設定" : ""))}</strong>
             ${next ? `<span>${esc(prettyDate(next.due))}</span>` : ""}${help ? `<span class="atlas-help-text">${esc(help)}</span>` : ""}</div>
           ${late ? pill("逾期查核 "+late+" 項","amber") : ""}
           <div class="atlas-inline">${linkButton("project","查看計畫 →",project.id)}
@@ -1635,7 +1778,7 @@ export function createProjectAtlas({
             (
               y,
             ) => `<div class="stack"><button style="width:100%" class="atlas-year atlas-panel" type="button" data-command="atlas-year" data-id="${esc(y)}" aria-pressed="${y === selection.year}">
-        <strong>${esc(y)} 年</strong>${esc(planYears[y]?.milestone || "待設定")}<small>${esc(planYears[y]?.state)}</small></button>${writable ? binButton("move","刪除年度",y) : ""}</div>`,
+        <strong>${esc(y)} 年</strong>${esc(yearGoal(planYears[y]) || "待設定")}<small>${esc(planYears[y]?.state)}</small></button>${writable ? binButton("move","刪除年度",y) : ""}</div>`,
           )
           .join("")}</div>
         ${year?.result ? `<p class="atlas-text">年度成果　${esc(year.result)}</p>` : ""}
@@ -2089,6 +2232,7 @@ export function createProjectAtlas({
     if (action.startsWith("kpi-") && activeProject && !activeProject.overviewOnly) {
       const sections = atlas(activeProject).years?.[selection.year]?.sections ?? [];
       if (action==="kpi-moment") {
+        resetStories();
         const annual = atlas(activeProject).years?.[selection.year];
         if (annual?.atlasTrash || annual?.atlasHidden || annual?.moments?.find(m => m.id === id)?.atlasTrash)
           throw Error("這筆圖鑑歷程已移除。");
@@ -2148,10 +2292,30 @@ export function createProjectAtlas({
         sourceMode = id;
         filters.metric = filters.year = filters.team = filters.query = filters.status = "";
         break;
+      case "display":
+        return editDisplay(activeProject,id);
+      case "photo":
+        mediaIndex=Number(id);
+        break;
+      case "enlarge": {
+        const el=document.querySelector(".ms-main");
+        if(el?.requestFullscreen) await el.requestFullscreen();
+        else if(el) window.open(el.firstElementChild.src,"_blank","noopener");
+        return;
+      }
+      case "reset-story":
+        resetStories();
+        break;
+      case "present":
+        presenting=!presenting;
+        journalTab="story";
+        break;
       case "story-tab":
         journalTab = id;
         break;
       case "pick-story":
+        if(journalTab==="check") storyGroup=storyStatus="";
+        mediaIndex=0;
         journalId = id;
         journalTab = "story";
         break;
@@ -2174,15 +2338,17 @@ export function createProjectAtlas({
         return;
       }
       case "home":
+        resetStories();
         selection.project = "";
         break;
       case "project":
-        journalTab = "story";
+        resetStories();
         journalId = "";
         if (!projects.some((project) => project.id === id)) return;
         selection = { project: id, year: cardSummary(projects.find(p => p.id === id)).y || "", section: "", stage: "", check: "" };
         break;
       case "year":
+        resetStories();
         selection.year = id;
         selection.section = "";
         selection.stage = "";
@@ -2210,6 +2376,11 @@ export function createProjectAtlas({
         return;
     }
     render();
+    if(["present","pick-story","story-tab"].includes(action)){
+      const panel=document.querySelector(".ms-panel");
+      if(panel?.classList.contains("ms-present")) panel.scrollTop=0;
+      else panel?.scrollIntoView({block:"start"});
+    }
     const controls = document.querySelectorAll(`[data-command="atlas-${action}"]`);
     [...controls].find((control) => control.dataset.id === id)?.focus({ preventScroll: true });
     if (action === "project" || action === "home") {
@@ -2221,6 +2392,13 @@ export function createProjectAtlas({
   }
 
   function setFilter(name, value) {
+    if(name==="storyGroup" || name==="storyStatus"){
+      if(name==="storyGroup") storyGroup=value;
+      else storyStatus=value;
+      mediaIndex=0;
+      render();
+      return;
+    }
     if (!["year", "team", "status", "query"].includes(name)) return;
     filters[name] = value;
     render();
@@ -2247,7 +2425,7 @@ export function createProjectAtlas({
         if (!file) return;
         try {
           const blob = img.dataset.asset ? await loadFile(file) : await readMedia(file);
-          if (!img.isConnected) return;
+          if (!img.isConnected || img.closest("dialog:not([open])")) return;
           const url = URL.createObjectURL(blob);
           mediaUrls.set(img, url);
           img.src = url;
@@ -2263,6 +2441,7 @@ export function createProjectAtlas({
   }
 
   function focus(project, task, point) {
+    resetStories();
     const data = atlas(project);
     const available = visibleYears(project);
     const year = defaultYear(available);
@@ -2336,6 +2515,7 @@ export function createProjectAtlas({
     auditEditor, logEvidence, saveLogEvidence,
     createArchive,
     momentEditor,
+    saveDisplay,
     saveMoment,
     phases: labelsOf,
     visibleYears,
@@ -2352,6 +2532,7 @@ export function createProjectAtlas({
     mountMap,
     bindTask,
     home() {
+      resetStories();
       selection.project = "";
     },
   };
