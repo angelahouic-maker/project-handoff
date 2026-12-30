@@ -1,15 +1,15 @@
 import {countdown,createBudget,formalDates} from "./planning.mjs?v=matrix1";
 import {unzipSync} from "./vendor/outline-zip.mjs";
 import {createResources} from "./resources.mjs?v=atlas-next-1";
-import {createProjectAtlas} from "./project-atlas.mjs?v=atlas1230";
+import {createProjectAtlas} from "./project-atlas.mjs?v=atlas1230r1";
 import {arrangementList,upcomingArrangements} from "./arrangements.mjs?v=20261217-arrangements";
 import { renderSignupName } from "./member-signup.mjs";
 import {canViewFunding,openProjectFunding,saveProjectFunding} from "./project-funding.mjs";
 import {membersPageAllowed,memberEditable,createDemoTeam,saveDemoMember} from "./membership.mjs";
-import {addDays,yearMonthShift,renderSchedule,overlaps,categories,splitScheduleTitle,formatCalendarMessage,formatScheduleDates,formatScheduleTimes} from "./calendar.mjs?v=matrix1";
+import {addDays,yearMonthShift,renderSchedule,overlaps,categories,splitScheduleTitle,formatCalendarMessage,formatScheduleDates,formatScheduleTimes} from "./calendar.mjs?v=atlas1230r1";
 import {accessLabels,teamLabels,organizationWide,seniorManager,canManageTeam,canManageGroups,displayAccess,canPlan,seesOverview,isAdmin,roster,demoWorkspace,scopeDemo,mergeDemo} from "./team.mjs";
 import {cloudEnabled,connectCloud,rpc,saveMedia,fetchMedia} from "./cloud.mjs";
-import {mediaTypes,putLocalMedia,getLocalMedia,deleteLocalMedia,exportLog} from "./worklogs.mjs";
+import {mediaTypes,putLocalMedia,getLocalMedia,deleteLocalMedia,exportLog} from "./worklogs.mjs?v=atlas1230r1";
 import {readScreenshot} from "./screenshot-outline.mjs";
 import {parseOutline,startOutline,exampleOutline} from "./outline.mjs";
 import {roles,labels,sample,status,actions,change,eventLabels,evidenceUrl,upgrade,dateKey,managerOverview,manage,decisionOutcomes} from "./model.mjs?v=20261217-arrangements";
@@ -566,11 +566,14 @@ function workTools(task) {
   return button("編輯工作", "schedule-edit", attr) + button("刪除工作", "task-delete", attr);
 }
 
+function calendarOnly(task, project=projectById(task.project)) {
+  return project?.atlas?.calendarOnly?.includes(task.id) === true;
+}
 function orderedWork(project) {
   const ids = project.atlas?.taskOrder;
   const rank = new Map((Array.isArray(ids) ? ids : []).map((id, index) => [id, index]));
   return state.tasks
-    .filter((task) => task.project === project.id)
+    .filter((task) => task.project === project.id && !calendarOnly(task, project))
     .sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
 }
 
@@ -578,7 +581,7 @@ function orderedWork(project) {
 function breakdown(project, year, tasks = orderedWork(project)) {
   const data = project.atlas ?? {};
   const annual = data.years?.[year] ?? {};
-  const work = tasks.filter((t) => !t.urgent && t.category !== "presentation");
+  const work = tasks.filter((t) => !calendarOnly(t,project) && !t.urgent && t.category !== "presentation");
   const links = new Map();
   for (const y of Object.values(data.years ?? {}))
     for (const s of y.sections ?? [])
@@ -613,6 +616,7 @@ function breakdown(project, year, tasks = orderedWork(project)) {
 }
 function saveNumbers(project, data, tasks) {
   const live = new Set((tasks ?? orderedWork(project)).map((t) => t.id));
+  for (const id of data.calendarOnly ?? []) live.add(id);
   if (data.workNotes)
     for (const id of Object.keys(data.workNotes)) if (!live.has(id)) delete data.workNotes[id];
   for (const [year, annual] of Object.entries(data.years ?? {})) {
@@ -625,7 +629,7 @@ function saveNumbers(project, data, tasks) {
 function picker(form, project, initial = {}, yearDefault = "", assign = false) {
   const box = form.querySelector("[data-wbs-fields]");
   const data = project.atlas ?? {};
-  const years = Object.keys(data.years ?? {}).sort();
+  const years = atlasView.visibleYears(project);
   let year =
     years.find((y) => data.years[y].sections.some((s) => s.groups?.some((g) => g.id === initial.group))) ||
     yearDefault;
@@ -684,7 +688,7 @@ function picker(form, project, initial = {}, yearDefault = "", assign = false) {
   if (!assign) togglePicker(form);
 }
 function togglePicker(form) {
-  const skip = form.elements.urgent.checked || form.elements.category.value === "presentation";
+  const skip = form.elements.calendarOnly?.checked || form.elements.urgent.checked || form.elements.category.value === "presentation";
   const fieldset = form.querySelector("[data-wbs-fields]");
   fieldset.disabled = skip;
   fieldset.hidden = skip;
@@ -701,6 +705,7 @@ function branchControls(level, id, index, count) {
 }
 function wbsTable(project) {
   const year = atlasView.currentYear();
+  if (!year) return "";
   const { annual, nodes, free, codes } = breakdown(project, year);
   const edit = canEditProject(project.id);
   const progress = (list) => {
@@ -1493,8 +1498,8 @@ function jump(label, command, id = "", project = "") {
 function related(task) {
   if (task.overviewOnly) return "";
   const logs = state.workLogs.filter((record) => record.task === task.id);
-  return `<div class="hub-links">${jump("專案流程", "project", task.id)}${jump("圖鑑", "atlas", task.id)}
-    ${task.start || task.due ? jump("行事曆", "calendar", task.id) : "尚未排程"}${jump("甘特圖", "gantt", task.id)}
+  return `<div class="hub-links">${calendarOnly(task)?"":jump("專案流程", "project", task.id)+jump("圖鑑", "atlas", task.id)}
+    ${task.start || task.due ? jump("行事曆", "calendar", task.id) : "尚未排程"}${calendarOnly(task)?"":jump("甘特圖", "gantt", task.id)}
     ${jump("工作紀錄 " + logs.length, "worklogs", task.id)}${jump("成果文件", "files", task.id)}</div>`;
 }
 function logTree() {
@@ -1503,7 +1508,7 @@ function logTree() {
     const p = projectById(task.project);
     if (!p || p.overviewOnly || (logFilter.project && p.id !== logFilter.project)) continue;
     const path =
-      branchFor(task).path || (task.urgent || task.category === "presentation" ? "臨時工作與簡報" : "待歸類");
+      calendarOnly(task) ? "行事曆工作" : branchFor(task).path || (task.urgent || task.category === "presentation" ? "臨時工作與簡報" : "待歸類");
     const heading = p.title + " / " + path;
     const key = JSON.stringify([p.id, path]);
     if (!groups.has(key)) groups.set(key, {heading, tasks: []});
@@ -2002,7 +2007,10 @@ function options(entries,selected="") {
 
 function schedulePage(mode) {
   const canAddWork = mode === "calendar" ? canEditProject : plan;
-  return renderSchedule({mode,month:scheduleMonth,tasks:state.tasks,projects:state.projects,breakdown,
+  const tasks = mode==="calendar"
+    ? state.tasks.map(t=>({...t,calendarOnly:calendarOnly(t)}))
+    : state.tasks.filter(t=>!calendarOnly(t));
+  return renderSchedule({mode,month:scheduleMonth,tasks,projects:state.projects,breakdown,
     members:roster(state),filter:scheduleFilter,write:state.projects.some(project=>canAddWork(project.id)),
     selectedTaskId:calendarSelectedTaskId,canEdit:plan,arrangements:currentArrangements(),
     canArrange:canArrangeTeam,writeArrangements:writeTeams().some(team=>!team.overviewOnly),
@@ -2022,7 +2030,7 @@ function arrangementEditor(item, date=dateKey()) {
   const teams=writeTeams().filter(team=>!team.overviewOnly);
   const team=item?.team || teams.find(team=>team.id===projectTeam(scheduleFilter.project))?.id || teams[0]?.id;
   if (!team || !canArrangeTeam(team)) return;
-  const fields=`<input type="hidden" name="id" value="${esc(item?.id)}">
+  const fields=`<p class="muted">活動與人員行程可關聯專案，僅供排程，不建立專案工作項。</p><input type="hidden" name="id" value="${esc(item?.id)}">
     <input type="hidden" name="updatedAt" value="${esc(item?.updatedAt)}">
     <label><span>安排名稱 <span class="required-mark" aria-hidden="true">*</span></span><input name="title" value="${esc(item?.title)}" maxlength="80" required autofocus></label>
     <label><span>小組 <span class="required-mark" aria-hidden="true">*</span></span><select name="team" ${item?"disabled":"required"}>${options(teams.map(t=>[t.id,t.name]),team)}</select></label>
@@ -2032,7 +2040,7 @@ function arrangementEditor(item, date=dateKey()) {
     <div class="form-grid"><label>開始時間（選填）<input type="time" name="startTime" value="${esc(item?.startTime)}"></label>
     <label>結束時間（選填）<input type="time" name="endTime" value="${esc(item?.endTime)}"></label></div>
     <label>地點（選填）<input name="place" value="${esc(item?.place)}" maxlength="120"></label>`;
-  modal(item?"編輯人員安排":"新增人員安排",formBody(fields,"儲存安排","arrangement"));
+  modal(item?"編輯人員安排":"新增活動／人員安排",formBody(fields,"儲存安排","arrangement"));
 }
 
 function arrangementDetails(item) {
@@ -2088,7 +2096,7 @@ async function saveArrangement(fields) {
   if (page()==="calendar") {
     calendarSelectedTaskId=item.id;
     scheduleMonth=item.start.slice(0,7);
-    if (scheduleFilter.kind==="task" || scheduleFilter.urgent) {
+    if(["task","solo"].includes(scheduleFilter.kind) || scheduleFilter.urgent) {
       scheduleFilter.kind="personnel";
       scheduleFilter.urgent=false;
     }
@@ -2129,6 +2137,7 @@ function newTask({urgent=false,calendar=false,date="",task,branch}={}) {
   modalTaskId=task?.id ?? null;
   const requiredMark='<span class="required-mark" aria-hidden="true">*</span>';
   const fields=`<input type="hidden" name="id" value="${esc(task?.id)}"><label><span>專案 ${task?"":requiredMark}</span><select name="project" ${task?"disabled":"required"}>${options(writable.map(p=>[p.id,p.title]),project.id)}</select></label>
+    ${calendar || task ? `<label class="inline-label"><input type="checkbox" name="calendarOnly" ${(task?calendarOnly(task):calendar)?"checked":""}> 獨立排程（不列入專案流程與甘特圖）</label>` : ""}
     <fieldset data-wbs-fields></fieldset>
     <label>標題前綴（選填）<input name="titlePrefix" value="${esc(taskTitle.prefix)}" maxlength="80" placeholder="例如：場域驗證"></label>
     <label><span>工作名稱 ${requiredMark}</span><input name="title" value="${esc(taskTitle.title)}" maxlength="80" required autofocus></label>
@@ -2184,14 +2193,21 @@ function workLogPage() {
   const selected=taskById(logFilter.task);
   const preferred=projectById(logFilter.project);
   const records=state.workLogs.filter(record=>(!logFilter.task || (logFilter.task==="~"?!record.task:record.task===logFilter.task)) && (!logFilter.record || logFilter.record===record.id) && (!logFilter.project || record.project===logFilter.project) &&
-    (!logFilter.date || record.date===logFilter.date) && (!logFilter.author || record.author===logFilter.author))
+    (!logFilter.date || record.date>=logFilter.date) && (!logFilter.end || record.date<=logFilter.end) && (!logFilter.author || record.author===logFilter.author))
     .sort((a,b)=>b.date.localeCompare(a.date) || b.updatedAt-a.updatedAt);
   return `<div class="page-title"><div><h1>工作紀錄簿</h1><p>查看場域紀錄、照片、影片和執行結果。</p></div>
     <div class="hub-links">${button("匯出交接週報","export")}${(selected?canWriteLog(selected.project):preferred?canWriteLog(preferred.id):state.projects.some(p=>canWriteLog(p.id)))?button(icon("plus")+" 新增紀錄","log-new",`data-id="${esc(selected?.id)}"`,true):""}</div></div>
     <div class="panel schedule-filters">
     <label>專案 <select id="log-project"><option value="">全部專案</option>${options(state.projects.map(p=>[p.id,p.title]),logFilter.project)}</select></label>
-    <label>作業日期 <input id="log-date" type="date" value="${esc(logFilter.date)}"></label>
+    <label>作業起日 <input id="log-date" type="date" value="${esc(logFilter.date)}"></label>
+    <label>作業迄日 <input id="log-end" type="date" value="${esc(logFilter.end)}"></label>
     <label>記錄人 <select id="log-author"><option value="">全體記錄人</option>${options(Object.entries(state.members).map(([id,m])=>[id,m.name]),logFilter.author)}</select></label></div>
+    <div class="panel schedule-filters">
+      <label><input type="checkbox" id="pick-logs"> 全選篩選結果（${records.length} 筆）</label>
+      ${button("合併下載 Word","logs-export")}<span id="picked-total">已選 0 筆</span>
+      <small>依日期由早至晚排列。有影片時下載 ZIP，內含 Word 和影片原檔。</small>
+      ${logFilter.end && logFilter.date>logFilter.end ? '<strong role="alert">起日不可晚於迄日</strong>':""}
+    </div>
     ${logFilter.record ? button("顯示此專案全部紀錄","atlas-log-clear") : ""}
     <div class="hub-grid">${logTree()}<div class="stack log-list">
     ${selected?`<section class="panel"><h2>${esc(selected.title)}</h2><p>主責　${memberName(selected.owner)}　${badge(selected)}</p>${related(selected)}</section>`:""}${records.map(record=>{
@@ -2201,7 +2217,7 @@ function workLogPage() {
       const cells=[["異常／問題",record.problem],["產出成果里程碑與結論",record.conclusion],["下一步",record.next]];
       const media=(record.media??[]).map(file=>`<div class="media-card"><button type="button" class="text-button" data-command="log-media" data-id="${record.id}" data-action="${esc(file.id)}">${esc(file.name)}</button><div class="media-preview" id="preview-${esc(file.id)}"></div></div>`).join("");
       return `<article class="panel log-card"><div class="section-head"><div><h2>${esc(record.title)}</h2><small>${esc(project.title)}${task?" · "+esc(task.title):""}</small></div>
-        <div class="manager-actions">${record.author===role||isAdmin(state,role)?button("編輯紀錄","log-edit",`data-id="${record.id}"`):""}${button("下載 Word","log-export",`data-id="${record.id}"`)}</div></div>
+        <div class="manager-actions"><label><input type="checkbox" data-log-choice value="${esc(record.id)}"> 選取</label>${record.author===role||isAdmin(state,role)?button("編輯紀錄","log-edit",`data-id="${record.id}"`):""}${button("下載 Word","log-export",`data-id="${record.id}"`)}</div></div>
         <p class="hub-summary">${esc(record.date)} · ${memberName(record.author)} · ${esc(record.location)}<br>${line(record.activity)}</p>
         ${record.problem?`<p class="hub-problem">需要留意　${esc(record.problem)}</p>`:""}
         ${record.next?`<p>下一步　${esc(record.next)}</p>`:""}
@@ -2233,6 +2249,7 @@ function filterLogTasks(form, initial) {
   const group = form.elements.logGroup;
   const task = form.elements.logTask;
   const selected = initial ? branchFor(initial) : {};
+  const logTasks = orderedWork(project).concat(state.tasks.filter(t=>t.project===project.id && calendarOnly(t,project)));
   const parents = Object.entries(project.atlas?.years ?? {}).flatMap(([year, annual]) =>
     annual.sections.map((s) => ({ ...s, year })),
   );
@@ -2253,7 +2270,7 @@ function filterLogTasks(form, initial) {
       );
   }
   function refreshTasks() {
-    const list = orderedWork(project).filter((t) => {
+    const list = logTasks.filter((t) => {
       const path = branchFor(t);
       return (
         (!section.value || path.section === section.value) && (!group.value || path.group === group.value)
@@ -2276,7 +2293,7 @@ function filterLogTasks(form, initial) {
   group.onchange = refreshTasks;
   if (initial) {
     const old = task.value;
-    const list = orderedWork(project).filter((t) => !group.value || branchFor(t).group === group.value);
+    const list = logTasks.filter((t) => !group.value || branchFor(t).group === group.value);
     task.innerHTML =
       '<option value="">專案紀錄</option>' +
       options(
@@ -2539,14 +2556,21 @@ async function saveSchedule(fields, next) {
   }
   const parent = projectById(project);
   const old = previous ? branchFor({ ...previous, urgent: false, category: "" }) : {};
-  const group = item.urgent || item.category === "presentation" ? "" : value("group");
+  const independent = fields.has("calendarOnly");
+  if (independent && !item.start && !item.due) throw Error("獨立排程請至少填寫一個日期。");
+  if (independent && old.group && !confirm("移出專案流程將解除子項與查核點關聯，確定繼續？")) throw Error("已取消移出。");
+  const group = independent || item.urgent || item.category === "presentation" ? "" : value("group");
   const branch = { group, phase: value("phase"), checkIds: fields.getAll("wbsCheck") };
   const description = value("workDescription");
   const estimate = resources.estimateFor(fields, parent, task);
   const payload = { items: [item], editing: !!previous, estimate };
-  if (group || old.group || description || parent.atlas?.workNotes?.[task.id]) {
+  if (independent || calendarOnly(task,parent) || group || old.group || description || parent.atlas?.workNotes?.[task.id]) {
     const atlas = atlasView.bindTask(parent, task.id, branch);
     atlas.years ??= {};
+    const independentIds = new Set((atlas.calendarOnly ?? []).filter(id=>taskById(id)));
+    if (independent) independentIds.add(task.id);
+    else independentIds.delete(task.id);
+    atlas.calendarOnly = [...independentIds];
     atlas.workNotes ??= {};
     if (description) atlas.workNotes[task.id] = description;
     else delete atlas.workNotes[task.id];
@@ -2571,7 +2595,13 @@ async function saveSchedule(fields, next) {
   if (group && page() === "project" && taskById(task.id))
     atlasView.focus(projectById(project), taskById(task.id));
   projectId = project;
-  if (page() === "calendar") calendarSelectedTaskId = task.id;
+  if (page() === "calendar") {
+    calendarSelectedTaskId = task.id;
+    scheduleFilter.kind = "";
+    if (scheduleFilter.project) scheduleFilter.project = project;
+    if (scheduleFilter.owner && scheduleFilter.owner!==owner) scheduleFilter.owner="";
+    if (!task.urgent) scheduleFilter.urgent=false;
+  }
   if (["calendar", "gantt"].includes(page()) && (item.start || item.due))
     scheduleMonth = (item.start || item.due).slice(0, 7);
 }
@@ -2589,6 +2619,16 @@ async function saveWorkLog(fields,next) {
   if(previous) {
     const atlas=projectById(fixedProject).atlas??{};
     const refs=[atlas.cover];
+    for(const year of Object.values(atlas.years??{})){
+      if(year.atlasTrash || year.atlasHidden) continue;
+      const stages=(year.sections??[]).flatMap(s=>Object.values(s.stages??{}));
+      for(const item of [...stages,...(year.moments??[])]){
+        if(item.atlasTrash || item.atlasHidden || item.hiddenByYear) continue;
+        for(const token of item.storySelection??[]){
+          try {refs.push(JSON.parse(token));} catch {continue;}
+        }
+      }
+    }
     for(const year of Object.values(atlas.years??{})) for(const section of year.sections??[]) {
       for(const stage of Object.values(section.stages??{})) for(const item of stage.media??[]) refs.push(item.ref);
     }
@@ -2729,6 +2769,7 @@ dialog.addEventListener("submit",async event => {
       case "log-evidence": await atlasView.saveLogEvidence(fields); break;
       case "worklog": await saveWorkLog(fields,next); break;
       case "archive-create":await atlasView.createArchive(fields);break;
+      case "journal-display":await atlasView.saveDisplay(fields);break;
       case "journal":await atlasView.saveMoment(fields);break;
       case "import-tree":await form.saveTree();break;
       case "allocation": await allocationView.save(fields); break;
@@ -3048,6 +3089,18 @@ document.addEventListener("click",async event => {
     case "log-new": logEditor({task:taskById(id)});break;
     case "log-edit": logEditor({record:logById(id)});break;
     case "log-media": await previewMedia(id,action);break;
+    case "logs-export": {
+      const records = [...document.querySelectorAll("[data-log-choice]:checked")]
+        .map(input=>logById(input.value)).filter(Boolean).sort((a,b)=>a.date.localeCompare(b.date));
+      if (!records.length) { flash("請先勾選要下載的工作紀錄。"); break; }
+      control.disabled=true;
+      try {
+        await exportLog(records,{project:r=>projectById(r.project)?.title??"專案",
+          author:r=>state.members[r.author]?.name??"記錄人",readMedia:fetchAttachment});
+      } catch(error){flash(error.message);}
+      finally {control.disabled=false;}
+      break;
+    }
     case "log-export": {
       const record=logById(id);
       if (!record) break;
@@ -3311,7 +3364,7 @@ document.addEventListener("change",event => {
       custom.disabled=target.value!=="other";
       custom.closest("label").hidden=custom.disabled;
     } else updateConflicts(form);
-    if(["category","urgent"].includes(target.name))togglePicker(form);
+    if(["category","urgent","calendarOnly"].includes(target.name))togglePicker(form);
     if(["owner","project"].includes(target.name))resources.bindHours(form,taskById(form.elements.id.value));
   }
   if (form?.dataset.kind==="arrangement" && target.name==="team") {
@@ -3321,6 +3374,15 @@ document.addEventListener("change",event => {
     form.elements.logTask.innerHTML='<option value="">專案紀錄</option>'+options(state.tasks.filter(t=>t.project===target.value).map(t=>[t.id,workLabel(t)]));
   }
   if(form?.dataset.kind==="worklog"&&target.name==="logProject")filterLogTasks(form);
+  if(target.id==="pick-logs" || target.matches("[data-log-choice]")){
+    const choices=[...document.querySelectorAll("[data-log-choice]")];
+    if(target.id==="pick-logs") for(const input of choices) input.checked=target.checked;
+    const n=choices.filter(input=>input.checked).length;
+    $("#pick-logs").checked=n>0 && n===choices.length;
+    $("#pick-logs").indeterminate=n>0 && n<choices.length;
+    $("#picked-total").textContent=`已選 ${n} 筆`;
+    return;
+  }
   if(target.id==="log-project") delete logFilter.task;
   if(form?.dataset.kind==="worklog" && ["logProject","logTask"].includes(target.name) && !form.elements.id.value) {
     const task=taskById(form.elements.logTask.value);
@@ -3332,7 +3394,7 @@ document.addEventListener("change",event => {
     $("#log-carry").innerHTML=carryButton(task?.id);
   }
   const filters={"schedule-kind":[scheduleFilter,"kind"],"schedule-project":[scheduleFilter,"project"],"schedule-owner":[scheduleFilter,"owner"],
-    "schedule-urgent-filter":[scheduleFilter,"urgent"],"log-project":[logFilter,"project"],"log-date":[logFilter,"date"],"log-author":[logFilter,"author"]};
+    "schedule-urgent-filter":[scheduleFilter,"urgent"],"log-project":[logFilter,"project"],"log-date":[logFilter,"date"],"log-end":[logFilter,"end"],"log-author":[logFilter,"author"]};
   if (target.dataset.atlasFilter) { atlasView.setFilter(target.dataset.atlasFilter,target.value);return; }
   if (filters[target.id]) {
     if (target.id.startsWith("log-")) delete logFilter.record;
@@ -3375,12 +3437,12 @@ window.addEventListener("storage", event => {
 });
 const atlasView = createProjectAtlas({
   context: () => ({
-    projects:[...state.projects,...archives()], archiveError:state.archiveError,archiveTeams:writeTeams().filter(t=>!t.overviewOnly),workLogs:state.workLogs, tasks:state.tasks,
+    projects:[...state.projects,...archives()], archiveError:state.archiveError,archiveTeams:writeTeams().filter(t=>!t.overviewOnly),workLogs:state.workLogs, tasks:state.tasks.filter(t=>!calendarOnly(t)),
     canBudget:p=>canViewFunding(p,state.members[role]),
     memberName, role, badge, card, workTools, newTask, cloudEnabled, breakdown,picker,assignable:id=>roster(state,archiveById(id)?.team??projectTeam(id)),branchFor,
     store:cloud?.storage.from("handoff-atlas-files-v2"),
     putLocalMedia, getLocalMedia, mediaTypes,
-    teams:state.teams, decisions:state.decisions, canEdit:atlasWritable,admin:isAdmin(state,role),
+    teams:state.teams, decisions:state.decisions, canEdit:atlasWritable, admin:isAdmin(state,role),
     version:(team,id) => archiveById(id)?.revision??(cloudEnabled ? versions.get(team) : (projectById(id)?.atlas?.revision ?? 0))
   }),
   esc, dateKey, modal, formBody, render, readMedia:fetchAttachment,
@@ -3414,7 +3476,7 @@ setInterval(()=>{
 },60000);
 const atlasStyles=document.createElement("link");
 atlasStyles.rel="stylesheet";
-atlasStyles.href=new URL("./project-atlas.css?v=matrix1",import.meta.url);
+atlasStyles.href=new URL("./project-atlas.css?v=atlas1230r1",import.meta.url);
 document.head.append(atlasStyles);
 document.addEventListener("submit",event=>{
   if (!event.target.matches("[data-atlas-search]")) return;
